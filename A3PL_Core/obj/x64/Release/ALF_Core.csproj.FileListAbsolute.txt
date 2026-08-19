@@ -1,0 +1,8 @@
+F:\Visual Studio\ALF_Core\bin\x64\Release\ALF_Core.dll
+F:\Visual Studio\ALF_Core\obj\x64\Release\ALF_Core.csproj.AssemblyReference.cache
+F:\Visual Studio\ALF_Core\obj\x64\Release\ALF_Core.csproj.CoreCompileInputs.cache
+F:\Visual Studio\ALF_Core\obj\x64\Release\ALF_Core.dll
+F:\DEV\ALF\ALF-DLLs\ALF_Core\bin\x64\Release\ALF_Core.dll
+F:\DEV\ALF\ALF-DLLs\ALF_Core\obj\x64\Release\ALF_Core.csproj.AssemblyReference.cache
+F:\DEV\ALF\ALF-DLLs\ALF_Core\obj\x64\Release\ALF_Core.csproj.CoreCompileInputs.cache
+F:\DEV\ALF\ALF-DLLs\ALF_Core\obj\x64\Release\ALF_Core.dll

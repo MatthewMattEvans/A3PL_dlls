@@ -1,0 +1,4 @@
+D:\Github\NBI\dlls\A3PL_Core\bin\x64\Release\A3PL_Core.dll
+D:\Github\NBI\dlls\A3PL_Core\obj\x64\Release\A3PL_Core.csproj.AssemblyReference.cache
+D:\Github\NBI\dlls\A3PL_Core\obj\x64\Release\A3PL_Core.csproj.CoreCompileInputs.cache
+D:\Github\NBI\dlls\A3PL_Core\obj\x64\Release\A3PL_Core.dll
