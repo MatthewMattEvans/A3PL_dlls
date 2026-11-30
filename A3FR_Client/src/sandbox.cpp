@@ -218,26 +218,33 @@ std::optional<std::filesystem::path> ResolvePhoneScreenshot(std::string_view fil
     // 1. Default Arma 3 profile: Documents\Arma 3\Screenshots\fphone_*.png
     const auto defaultDir = *docs / L"Arma 3" / L"Screenshots";
     const auto defaultCandidate = defaultDir / wFile;
-    if (IsInsideDirectory(defaultDir, defaultCandidate) &&
-        std::filesystem::is_regular_file(defaultCandidate, ec) && !ec) {
-        return defaultCandidate;
+    if (IsInsideDirectory(defaultDir, defaultCandidate)) {
+        ec.clear();
+        if (std::filesystem::is_regular_file(defaultCandidate, ec) && !ec) {
+            return defaultCandidate;
+        }
     }
 
     // 2. Custom Arma 3 profiles: Documents\Arma 3 - Other Profiles\<profile>\Screenshots\fphone_*.png
     const auto profilesRoot = *docs / L"Arma 3 - Other Profiles";
+    ec.clear();
     if (std::filesystem::is_directory(profilesRoot, ec) && !ec) {
-        for (const auto& entry : std::filesystem::directory_iterator(profilesRoot, ec)) {
-            if (ec) {
+        std::error_code iterEc;
+        for (const auto& entry : std::filesystem::directory_iterator(profilesRoot, iterEc)) {
+            if (iterEc) {
                 break;
             }
-            if (!entry.is_directory(ec)) {
+            std::error_code entryEc;
+            if (!entry.is_directory(entryEc) || entryEc) {
                 continue;
             }
             const auto profScreenshots = entry.path() / L"Screenshots";
             const auto candidate = profScreenshots / wFile;
-            if (IsInsideDirectory(profScreenshots, candidate) &&
-                std::filesystem::is_regular_file(candidate, ec) && !ec) {
-                return candidate;
+            if (IsInsideDirectory(profScreenshots, candidate)) {
+                std::error_code fileEc;
+                if (std::filesystem::is_regular_file(candidate, fileEc) && !fileEc) {
+                    return candidate;
+                }
             }
         }
     }
