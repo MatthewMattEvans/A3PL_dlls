@@ -2,6 +2,7 @@
 #include "a3fr/callback.hpp"
 #include "a3fr/media_cache.hpp"
 #include "a3fr/photo_upload.hpp"
+#include "a3fr/radio_player.hpp"
 #include "a3fr/sandbox.hpp"
 #include "a3fr/version.hpp"
 #include "a3fr/worker.hpp"
@@ -130,7 +131,57 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
         return {0, "QUEUED|" + reqId};
     }
 
+    // Phase 3: HTTPS Webradio streaming (Windows Media Foundation audio-only).
+    if (cmd == "radio_play") {
+        if (args.empty() || args[0].empty()) {
+            return {1, "ERR|missing_url"};
+        }
+        const std::string url = args[0];
+        if (!radio::ValidateStreamUrl(url)) {
+            return {1, "ERR|blocked_stream_url"};
+        }
+        float vol = 0.65f;
+        if (args.size() >= 2 && !args[1].empty()) {
+            try { vol = std::stof(args[1]); } catch (...) {}
+        }
+        const bool queued = WorkerQueue::Instance().Enqueue([url, vol]() {
+            radio::RadioPlayer::Instance().Play(url, vol);
+        });
+        return queued ? CommandResult{0, "OK|playing"} : CommandResult{2, "ERR|queue_full"};
+    }
+
+    if (cmd == "radio_stop") {
+        const bool queued = WorkerQueue::Instance().Enqueue([]() {
+            radio::RadioPlayer::Instance().Stop();
+        });
+        return queued ? CommandResult{0, "OK|stopped"} : CommandResult{2, "ERR|queue_full"};
+    }
+
+    if (cmd == "radio_volume") {
+        if (args.empty()) {
+            return {1, "ERR|missing_volume"};
+        }
+        float vol = 0.65f;
+        try { vol = std::stof(args[0]); } catch (...) { return {1, "ERR|bad_volume"}; }
+        radio::RadioPlayer::Instance().SetVolume(vol);
+        return {0, "OK"};
+    }
+
+    if (cmd == "radio_mute") {
+        const bool muted = (!args.empty() && (args[0] == "1" || args[0] == "true"));
+        radio::RadioPlayer::Instance().SetMuted(muted);
+        return {0, muted ? "OK|muted=1" : "OK|muted=0"};
+    }
+
+    if (cmd == "radio_status") {
+        const auto st = radio::RadioPlayer::Instance().GetStatus();
+        return {0, std::string("OK|playing=") + (st.playing ? "1" : "0") +
+                   "|muted=" + (st.muted ? "1" : "0") +
+                   "|vol=" + std::to_string(static_cast<int>(st.volume * 100.0f + 0.5f))};
+    }
+
     if (cmd == "shutdown") {
+        radio::RadioPlayer::Instance().Shutdown();
         WorkerQueue::Instance().Shutdown();
         return {0, "OK|stopped"};
     }

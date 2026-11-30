@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(A3FR_Client VERSION 0.3.0 LANGUAGES CXX RC)
+project(A3FR_Client VERSION 0.4.0 LANGUAGES CXX RC)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "A3FR_Client targets Windows x64 only.")
@@ -22,6 +22,7 @@ add_library(A3FR_Client SHARED
     src/media_cache.cpp
     src/image_codec.cpp
     src/photo_upload.cpp
+    src/radio_player.cpp
     src/router.cpp
     resources/version.rc
 )
@@ -55,6 +56,8 @@ endif()
 target_link_libraries(A3FR_Client PRIVATE
     winhttp
     windowscodecs
+    mfplat
+    mfuuid
     shell32
     ole32
     oleaut32

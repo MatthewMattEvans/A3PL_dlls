@@ -173,11 +173,26 @@ int main() {
     std::cout << "[OK] upload_photo(invalid_filename): got=" << gotBadUp
               << " kind=" << badUpRes.kind << " body=" << badUpRes.full << "\n";
 
+    // Phase 3: Radio stream URL validation + volume/status/stop
+    const char* badRadio[] = {"\"file:///C:/Windows/win.ini\"", "\"0.5\""};
+    const int rcBadRadio = fnArgs(buf, sizeof(buf), "radio_play", badRadio, 2);
+    std::cout << "[OK] radio_play(blocked file://): rc=" << rcBadRadio << " body=" << buf << "\n";
+
+    const char* badRadioLocal[] = {"\"https://127.0.0.1/stream.mp3\"", "\"0.5\""};
+    const int rcBadRadioLocal = fnArgs(buf, sizeof(buf), "radio_play", badRadioLocal, 2);
+    std::cout << "[OK] radio_play(blocked local IP): rc=" << rcBadRadioLocal << " body=" << buf << "\n";
+
+    const char* volArg[] = {"\"0.42\""};
+    const int rcVol = fnArgs(buf, sizeof(buf), "radio_volume", volArg, 1);
+    fnExt(buf, sizeof(buf), "radio_status");
+    std::cout << "[OK] radio_status: rcVol=" << rcVol << " body=" << buf << "\n";
+
     fnExt(buf, sizeof(buf), "shutdown");
     std::cout << "[OK] shutdown: " << buf << "\n";
 
     const bool passed =
         (rcOk == 0 && rcBad != 0 &&
+         rcBadRadio != 0 && rcBadRadioLocal != 0 && rcVol == 0 &&
          gotBad && badRes.kind == "error" && badRes.full == "blocked_url" &&
          gotBadUp && badUpRes.kind == "error" && badUpRes.full == "invalid_filename" &&
          got1 && img1.kind == "image" && img1.full.rfind("data:image/png;base64,", 0) == 0 &&
