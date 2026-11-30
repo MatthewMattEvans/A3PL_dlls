@@ -1,0 +1,170 @@
+#include "a3fr/http_client.hpp"
+
+#include <windows.h>
+#include <winhttp.h>
+
+#include <algorithm>
+#include <string>
+
+namespace a3fr::http {
+
+namespace {
+
+struct WinHttpHandle {
+    HINTERNET h = nullptr;
+    ~WinHttpHandle() {
+        if (h) {
+            WinHttpCloseHandle(h);
+        }
+    }
+    WinHttpHandle() = default;
+    explicit WinHttpHandle(HINTERNET handle) : h(handle) {}
+    WinHttpHandle(const WinHttpHandle&) = delete;
+    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
+};
+
+std::string WideToUtf8(const std::wstring& input) {
+    if (input.empty()) {
+        return {};
+    }
+    const int needed = WideCharToMultiByte(
+        CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(needed), '\0');
+    WideCharToMultiByte(
+        CP_UTF8, 0, input.data(), static_cast<int>(input.size()), out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+} // namespace
+
+Response GetHttps(const std::wstring& host, const std::wstring& path, std::size_t maxBytes) {
+    Response res;
+
+    WinHttpHandle session(WinHttpOpen(
+        L"A3FR_Client/0.2",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        0));
+    if (!session.h) {
+        res.errorCode = "winhttp_open_failed";
+        return res;
+    }
+
+    WinHttpSetTimeouts(session.h, 5000, 5000, 10000, 10000);
+
+    WinHttpHandle connect(WinHttpConnect(session.h, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!connect.h) {
+        res.errorCode = "connect_failed";
+        return res;
+    }
+
+    WinHttpHandle request(WinHttpOpenRequest(
+        connect.h,
+        L"GET",
+        path.c_str(),
+        nullptr,
+        WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE));
+    if (!request.h) {
+        res.errorCode = "request_open_failed";
+        return res;
+    }
+
+    // Disallow redirects so requests can never leave the hardcoded host allowlist.
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request.h, nullptr)) {
+        res.errorCode = "network_error";
+        return res;
+    }
+
+    DWORD status = 0;
+    DWORD statusSize = sizeof(status);
+    if (!WinHttpQueryHeaders(
+            request.h,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            &status,
+            &statusSize,
+            WINHTTP_NO_HEADER_INDEX)) {
+        res.errorCode = "header_error";
+        return res;
+    }
+    res.statusCode = static_cast<int>(status);
+
+    wchar_t ctBuf[256] = {};
+    DWORD ctSize = sizeof(ctBuf);
+    if (WinHttpQueryHeaders(
+            request.h,
+            WINHTTP_QUERY_CONTENT_TYPE,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            ctBuf,
+            &ctSize,
+            WINHTTP_NO_HEADER_INDEX)) {
+        res.contentType = WideToUtf8(std::wstring(ctBuf, ctSize / sizeof(wchar_t)));
+    }
+
+    if (res.statusCode != 200) {
+        res.errorCode = "http_" + std::to_string(res.statusCode);
+        return res;
+    }
+
+    // Reject early if Content-Length exceeds maxBytes.
+    DWORD contentLength = 0;
+    DWORD clSize = sizeof(contentLength);
+    if (WinHttpQueryHeaders(
+            request.h,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            &contentLength,
+            &clSize,
+            WINHTTP_NO_HEADER_INDEX)) {
+        if (contentLength > maxBytes) {
+            res.errorCode = "too_large";
+            return res;
+        }
+        res.body.reserve(contentLength);
+    }
+
+    uint8_t chunk[16384];
+    while (true) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request.h, &available)) {
+            res.errorCode = "read_error";
+            res.body.clear();
+            return res;
+        }
+        if (available == 0) {
+            break;
+        }
+
+        const DWORD toRead = (std::min)(available, static_cast<DWORD>(sizeof(chunk)));
+        DWORD readBytes = 0;
+        if (!WinHttpReadData(request.h, chunk, toRead, &readBytes)) {
+            res.errorCode = "read_error";
+            res.body.clear();
+            return res;
+        }
+        if (readBytes == 0) {
+            break;
+        }
+        if (res.body.size() + readBytes > maxBytes) {
+            res.errorCode = "too_large";
+            res.body.clear();
+            return res;
+        }
+        res.body.insert(res.body.end(), chunk, chunk + readBytes);
+    }
+
+    res.ok = true;
+    return res;
+}
+
+} // namespace a3fr::http

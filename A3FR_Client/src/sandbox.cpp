@@ -94,6 +94,7 @@ std::optional<ValidatedUrl> ValidateHttpsUrl(std::string_view input) {
         }
     }
 
+    std::wstring targetHost(kAllowedHost);
     std::string_view pathPart;
     constexpr std::string_view kHttpsPrefix = "https://";
 
@@ -110,14 +111,19 @@ std::optional<ValidatedUrl> ValidateHttpsUrl(std::string_view input) {
             return std::nullopt;
         }
 
-        // Case-insensitive exact match against hardcoded host (no custom port, no userinfo).
+        // Case-insensitive exact match against hardcoded official hosts only (no port/userinfo).
         std::wstring lowerHost = wHost;
         std::transform(lowerHost.begin(), lowerHost.end(), lowerHost.begin(),
                        [](wchar_t ch) { return static_cast<wchar_t>(std::towlower(ch)); });
-        if (lowerHost != kAllowedHost) {
+        const bool allowedHost =
+            lowerHost == kAllowedHost ||
+            lowerHost == L"www.fishersreborn.fr" ||
+            lowerHost == L"cdn.fishersreborn.fr";
+        if (!allowedHost) {
             return std::nullopt;
         }
 
+        targetHost = std::move(lowerHost);
         pathPart = rest.substr(slashPos);
     } else if (!input.empty() && input.front() == '/') {
         pathPart = input;
@@ -131,6 +137,7 @@ std::optional<ValidatedUrl> ValidateHttpsUrl(std::string_view input) {
     }
     const bool allowedPrefix =
         pathPart.rfind("/uploads/", 0) == 0 ||
+        pathPart.rfind("/brand/", 0) == 0 ||
         pathPart.rfind("/api/client-dll/", 0) == 0;
     if (!allowedPrefix) {
         return std::nullopt;
@@ -141,7 +148,7 @@ std::optional<ValidatedUrl> ValidateHttpsUrl(std::string_view input) {
         return std::nullopt;
     }
 
-    return ValidatedUrl{std::wstring(kAllowedHost), wPath};
+    return ValidatedUrl{std::move(targetHost), wPath};
 }
 
 std::optional<std::filesystem::path> GetCacheDir(std::string_view subdir) {

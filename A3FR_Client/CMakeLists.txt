@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(A3FR_Client VERSION 0.1.0 LANGUAGES CXX RC)
+project(A3FR_Client VERSION 0.2.0 LANGUAGES CXX RC)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "A3FR_Client targets Windows x64 only.")
@@ -17,6 +17,9 @@ add_library(A3FR_Client SHARED
     src/callback.cpp
     src/worker.cpp
     src/sandbox.cpp
+    src/base64.cpp
+    src/http_client.cpp
+    src/media_cache.cpp
     src/router.cpp
     resources/version.rc
 )
@@ -48,7 +51,9 @@ endif()
 
 # Minimal standard Windows libraries only (BattlEye-friendly import table)
 target_link_libraries(A3FR_Client PRIVATE
+    winhttp
     shell32
+    ole32
 )
 
 if(A3FR_BUILD_TESTS)

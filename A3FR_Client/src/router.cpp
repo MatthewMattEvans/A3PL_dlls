@@ -1,5 +1,6 @@
 #include "a3fr/router.hpp"
 #include "a3fr/callback.hpp"
+#include "a3fr/media_cache.hpp"
 #include "a3fr/sandbox.hpp"
 #include "a3fr/version.hpp"
 #include "a3fr/worker.hpp"
@@ -70,6 +71,38 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
         }
         const auto validated = sandbox::ValidateHttpsUrl(args[0]);
         return validated ? CommandResult{0, "OK|allowed"} : CommandResult{1, "ERR|blocked"};
+    }
+
+    // Phase 1: Async HTTPS image fetch with local LRU disk cache.
+    if (cmd == "fetch_image") {
+        if (args.size() < 2 || args[0].empty() || args[1].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId = args[0];
+        const std::string url = args[1];
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId, url]() {
+            const auto res = media::FetchImageDataUri(url);
+            if (res.ok) {
+                CallbackDispatcher::Instance().Emit(reqId, "image", res.dataUri);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, res.errorDetail);
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
+    if (cmd == "cache_stats") {
+        const auto stats = media::GetCacheStats();
+        return {0, "OK|files=" + std::to_string(stats.fileCount) +
+                   "|bytes=" + std::to_string(stats.totalBytes)};
+    }
+
+    if (cmd == "cache_clear") {
+        const std::size_t removed = media::ClearCache();
+        return {0, "OK|removed=" + std::to_string(removed)};
     }
 
     if (cmd == "shutdown") {
