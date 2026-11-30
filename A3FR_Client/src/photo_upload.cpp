@@ -54,12 +54,48 @@ std::optional<std::filesystem::path> WaitForStableScreenshot(std::string_view fi
     return std::nullopt;
 }
 
+codec::CropRect ParseCropSpec(std::string_view spec) {
+    codec::CropRect rect;
+    if (spec.empty()) {
+        return rect;
+    }
+    float vals[4] = {};
+    int idx = 0;
+    std::size_t start = 0;
+    while (idx < 4) {
+        const auto pos = spec.find(',', start);
+        const auto tok = (pos == std::string_view::npos) ? spec.substr(start) : spec.substr(start, pos - start);
+        if (tok.empty()) {
+            return rect;
+        }
+        try {
+            vals[idx] = std::stof(std::string(tok));
+        } catch (...) {
+            return rect;
+        }
+        ++idx;
+        if (pos == std::string_view::npos) {
+            break;
+        }
+        start = pos + 1;
+    }
+    if (idx == 4 && vals[2] > 0.05f && vals[3] > 0.05f) {
+        rect.enabled = true;
+        rect.x = vals[0];
+        rect.y = vals[1];
+        rect.w = vals[2];
+        rect.h = vals[3];
+    }
+    return rect;
+}
+
 } // namespace
 
 UploadResult UploadPhoneScreenshot(
     std::string_view filename,
     std::string_view token,
-    std::string_view album) {
+    std::string_view album,
+    std::string_view cropSpec) {
     UploadResult out;
 
     if (token.empty() || token.size() > 128) {
@@ -78,7 +114,8 @@ UploadResult UploadPhoneScreenshot(
         return out;
     }
 
-    const auto encoded = codec::CompressFileToJpeg(*screenshotPath, 1600, 0.85f);
+    const auto crop = ParseCropSpec(cropSpec);
+    const auto encoded = codec::CompressFileToJpeg(*screenshotPath, 1600, 0.85f, crop);
 
     // Always delete the temporary Arma screenshot immediately after reading it.
     std::error_code rmEc;

@@ -7,6 +7,14 @@
 
 namespace a3fr::codec {
 
+struct CropRect {
+    bool  enabled = false;
+    float x       = 0.0f; // normalized [0..1]
+    float y       = 0.0f;
+    float w       = 1.0f;
+    float h       = 1.0f;
+};
+
 struct EncodeResult {
     bool                 ok = false;
     std::vector<uint8_t> jpegBytes;
@@ -15,11 +23,12 @@ struct EncodeResult {
     std::string          errorCode;
 };
 
-// Decodes an image file via Windows Imaging Component (WIC), downscales if larger
-// than maxDim, and encodes as JPEG with the requested quality (0.1f .. 1.0f).
+// Decodes an image file via Windows Imaging Component (WIC), optionally crops to a
+// normalized viewfinder rect, downscales if larger than maxDim, and encodes as JPEG.
 EncodeResult CompressFileToJpeg(
     const std::filesystem::path& filePath,
     uint32_t maxDim = 1600,
-    float quality = 0.85f);
+    float quality = 0.85f,
+    const CropRect& crop = {});
 
 } // namespace a3fr::codec

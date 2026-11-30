@@ -115,8 +115,9 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
         const std::string filename = args[1];
         const std::string token    = args[2];
         const std::string album    = args.size() >= 4 ? args[3] : "Camera";
-        const bool queued = WorkerQueue::Instance().Enqueue([reqId, filename, token, album]() {
-            const auto res = photo::UploadPhoneScreenshot(filename, token, album);
+        const std::string cropSpec = args.size() >= 5 ? args[4] : "";
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId, filename, token, album, cropSpec]() {
+            const auto res = photo::UploadPhoneScreenshot(filename, token, album, cropSpec);
             if (res.ok) {
                 CallbackDispatcher::Instance().Emit(reqId, "photo_uploaded", res.payload);
             } else {

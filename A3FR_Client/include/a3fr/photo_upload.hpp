@@ -18,6 +18,7 @@ struct UploadResult {
 UploadResult UploadPhoneScreenshot(
     std::string_view filename,
     std::string_view token,
-    std::string_view album);
+    std::string_view album,
+    std::string_view cropSpec = {});
 
 } // namespace a3fr::photo

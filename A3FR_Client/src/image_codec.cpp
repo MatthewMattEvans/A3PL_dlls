@@ -33,7 +33,8 @@ struct ComScope {
 EncodeResult CompressFileToJpeg(
     const std::filesystem::path& filePath,
     uint32_t maxDim,
-    float quality) {
+    float quality,
+    const CropRect& crop) {
     EncodeResult res;
     ComScope com;
 
@@ -66,18 +67,49 @@ EncodeResult CompressFileToJpeg(
         return res;
     }
 
-    UINT dstW = srcW;
-    UINT dstH = srcH;
     ComPtr<IWICBitmapSource> source = frame;
+    UINT curW = srcW;
+    UINT curH = srcH;
 
-    if (maxDim > 0 && (srcW > maxDim || srcH > maxDim)) {
-        const double ratio = static_cast<double>(maxDim) / static_cast<double>((std::max)(srcW, srcH));
-        dstW = (std::max)(1u, static_cast<UINT>(srcW * ratio));
-        dstH = (std::max)(1u, static_cast<UINT>(srcH * ratio));
+    // Optional normalized crop matching the phone viewfinder rectangle.
+    if (crop.enabled && crop.w > 0.05f && crop.h > 0.05f) {
+        const float cx = std::clamp(crop.x, 0.0f, 0.95f);
+        const float cy = std::clamp(crop.y, 0.0f, 0.95f);
+        const float cw = std::clamp(crop.w, 0.05f, 1.0f - cx);
+        const float ch = std::clamp(crop.h, 0.05f, 1.0f - cy);
+
+        WICRect rc;
+        rc.X = static_cast<INT>(cx * static_cast<float>(srcW));
+        rc.Y = static_cast<INT>(cy * static_cast<float>(srcH));
+        rc.Width = (std::max)(1, static_cast<INT>(cw * static_cast<float>(srcW)));
+        rc.Height = (std::max)(1, static_cast<INT>(ch * static_cast<float>(srcH)));
+        if (rc.X + rc.Width > static_cast<INT>(srcW)) {
+            rc.Width = static_cast<INT>(srcW) - rc.X;
+        }
+        if (rc.Y + rc.Height > static_cast<INT>(srcH)) {
+            rc.Height = static_cast<INT>(srcH) - rc.Y;
+        }
+
+        ComPtr<IWICBitmapClipper> clipper;
+        hr = factory->CreateBitmapClipper(&clipper);
+        if (SUCCEEDED(hr) && clipper && SUCCEEDED(clipper->Initialize(source.Get(), &rc))) {
+            source = clipper;
+            curW = static_cast<UINT>(rc.Width);
+            curH = static_cast<UINT>(rc.Height);
+        }
+    }
+
+    UINT dstW = curW;
+    UINT dstH = curH;
+
+    if (maxDim > 0 && (curW > maxDim || curH > maxDim)) {
+        const double ratio = static_cast<double>(maxDim) / static_cast<double>((std::max)(curW, curH));
+        dstW = (std::max)(1u, static_cast<UINT>(curW * ratio));
+        dstH = (std::max)(1u, static_cast<UINT>(curH * ratio));
 
         ComPtr<IWICBitmapScaler> scaler;
         hr = factory->CreateBitmapScaler(&scaler);
-        if (FAILED(hr) || FAILED(scaler->Initialize(frame.Get(), dstW, dstH, WICBitmapInterpolationModeFant))) {
+        if (FAILED(hr) || FAILED(scaler->Initialize(source.Get(), dstW, dstH, WICBitmapInterpolationModeFant))) {
             res.errorCode = "scale_failed";
             return res;
         }
