@@ -170,6 +170,13 @@ bool RadioPlayer::EnsureEngineLocked() {
         return false;
     }
 
+    // Enable real-time streaming mode to avoid the ~5s rebuffering stall after Icecast initial burst.
+    ComPtr<IMFMediaEngineEx> engineEx;
+    if (SUCCEEDED(g_engine.As(&engineEx)) && engineEx) {
+        engineEx->SetRealTimeMode(TRUE);
+    }
+    g_engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_NONE);
+    g_engine->SetAutoPlay(TRUE);
     g_engine->SetVolume(static_cast<double>(g_volume));
     g_engine->SetMuted(g_muted ? TRUE : FALSE);
     return true;
