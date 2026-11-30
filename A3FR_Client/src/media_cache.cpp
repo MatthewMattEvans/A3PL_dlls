@@ -236,6 +236,32 @@ FetchResult FetchImageDataUri(std::string_view url) {
     return out;
 }
 
+void PutImageInCache(std::string_view url, const std::vector<uint8_t>& imageBytes) {
+    if (imageBytes.empty() || imageBytes.size() > kMaxImageBytes) {
+        return;
+    }
+    const auto validated = sandbox::ValidateHttpsUrl(url);
+    if (!validated) {
+        return;
+    }
+    const auto fmt = DetectImageFormat(imageBytes);
+    if (!fmt.mime) {
+        return;
+    }
+    const auto cacheDir = sandbox::GetCacheDir(kCacheSubdir);
+    if (!cacheDir) {
+        return;
+    }
+    const std::string key = HashKeyHex(validated->host, validated->path);
+    const auto dest = sandbox::ResolveCacheFile(kCacheSubdir, key + fmt.ext);
+    if (!dest) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_cacheMutex);
+    WriteFileAtomic(*dest, imageBytes);
+    EnforceQuotaLocked(*cacheDir);
+}
+
 CacheStats GetCacheStats() {
     CacheStats stats;
     const auto cacheDir = sandbox::GetCacheDir(kCacheSubdir);

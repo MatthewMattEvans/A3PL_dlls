@@ -165,12 +165,21 @@ int main() {
     fnExt(buf, sizeof(buf), "cache_clear");
     std::cout << "[OK] cache_clear(cleanup): " << buf << "\n";
 
+    // Phase 2: Invalid screenshot filename must be rejected by disk sandbox
+    const char* badUpload[] = {"\"req_bad_up\"", "\"../secret.png\"", "\"tok_test\"", "\"Camera\""};
+    fnArgs(buf, sizeof(buf), "upload_photo", badUpload, 4);
+    Reassembled badUpRes;
+    const bool gotBadUp = WaitReq("req_bad_up", 5000, badUpRes);
+    std::cout << "[OK] upload_photo(invalid_filename): got=" << gotBadUp
+              << " kind=" << badUpRes.kind << " body=" << badUpRes.full << "\n";
+
     fnExt(buf, sizeof(buf), "shutdown");
     std::cout << "[OK] shutdown: " << buf << "\n";
 
     const bool passed =
         (rcOk == 0 && rcBad != 0 &&
          gotBad && badRes.kind == "error" && badRes.full == "blocked_url" &&
+         gotBadUp && badUpRes.kind == "error" && badUpRes.full == "invalid_filename" &&
          got1 && img1.kind == "image" && img1.full.rfind("data:image/png;base64,", 0) == 0 &&
          got2 && img2.kind == "image" && img1.full == img2.full);
 

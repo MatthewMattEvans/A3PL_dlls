@@ -5,7 +5,7 @@
 namespace a3fr {
 
 inline constexpr const char* kExtensionName    = "A3FR_Client";
-inline constexpr const char* kExtensionVersion = "0.2.0";
+inline constexpr const char* kExtensionVersion = "0.3.0";
 inline constexpr int         kProtocolVersion  = 1;
 
 // Arma 3 ExtensionCallback buffer is ~10 KB; 8 KB leaves safe headroom.

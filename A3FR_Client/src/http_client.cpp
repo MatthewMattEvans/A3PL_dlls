@@ -167,4 +167,129 @@ Response GetHttps(const std::wstring& host, const std::wstring& path, std::size_
     return res;
 }
 
+Response PostHttpsMultipart(
+    const std::wstring& host,
+    const std::wstring& path,
+    const std::vector<std::pair<std::string, std::string>>& fields,
+    const std::string& fileFieldName,
+    const std::string& fileName,
+    const std::string& fileMime,
+    const std::vector<uint8_t>& fileBytes,
+    std::size_t maxRespBytes) {
+    Response res;
+
+    const std::string boundary = "----A3FRClientBoundary9f8e7d6c5b4a";
+    std::vector<uint8_t> payload;
+    payload.reserve(fileBytes.size() + 1024);
+
+    auto appendStr = [&payload](const std::string& s) {
+        payload.insert(payload.end(), s.begin(), s.end());
+    };
+
+    for (const auto& [k, v] : fields) {
+        appendStr("--" + boundary + "\r\n");
+        appendStr("Content-Disposition: form-data; name=\"" + k + "\"\r\n\r\n");
+        appendStr(v + "\r\n");
+    }
+
+    appendStr("--" + boundary + "\r\n");
+    appendStr("Content-Disposition: form-data; name=\"" + fileFieldName + "\"; filename=\"" + fileName + "\"\r\n");
+    appendStr("Content-Type: " + fileMime + "\r\n\r\n");
+    payload.insert(payload.end(), fileBytes.begin(), fileBytes.end());
+    appendStr("\r\n--" + boundary + "--\r\n");
+
+    WinHttpHandle session(WinHttpOpen(
+        L"A3FR_Client/0.3",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        0));
+    if (!session.h) {
+        res.errorCode = "winhttp_open_failed";
+        return res;
+    }
+
+    WinHttpSetTimeouts(session.h, 5000, 5000, 15000, 15000);
+
+    WinHttpHandle connect(WinHttpConnect(session.h, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!connect.h) {
+        res.errorCode = "connect_failed";
+        return res;
+    }
+
+    WinHttpHandle request(WinHttpOpenRequest(
+        connect.h,
+        L"POST",
+        path.c_str(),
+        nullptr,
+        WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE));
+    if (!request.h) {
+        res.errorCode = "request_open_failed";
+        return res;
+    }
+
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    const std::wstring headers =
+        L"Content-Type: multipart/form-data; boundary=----A3FRClientBoundary9f8e7d6c5b4a\r\n"
+        L"Accept: text/plain\r\n";
+
+    if (!WinHttpSendRequest(
+            request.h,
+            headers.c_str(),
+            static_cast<DWORD>(headers.size()),
+            payload.data(),
+            static_cast<DWORD>(payload.size()),
+            static_cast<DWORD>(payload.size()),
+            0) ||
+        !WinHttpReceiveResponse(request.h, nullptr)) {
+        res.errorCode = "network_error";
+        return res;
+    }
+
+    DWORD status = 0;
+    DWORD statusSize = sizeof(status);
+    if (!WinHttpQueryHeaders(
+            request.h,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            &status,
+            &statusSize,
+            WINHTTP_NO_HEADER_INDEX)) {
+        res.errorCode = "header_error";
+        return res;
+    }
+    res.statusCode = static_cast<int>(status);
+
+    uint8_t chunk[4096];
+    while (true) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request.h, &available) || available == 0) {
+            break;
+        }
+        const DWORD toRead = (std::min)(available, static_cast<DWORD>(sizeof(chunk)));
+        DWORD readBytes = 0;
+        if (!WinHttpReadData(request.h, chunk, toRead, &readBytes) || readBytes == 0) {
+            break;
+        }
+        if (res.body.size() + readBytes > maxRespBytes) {
+            res.errorCode = "resp_too_large";
+            res.body.clear();
+            return res;
+        }
+        res.body.insert(res.body.end(), chunk, chunk + readBytes);
+    }
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.errorCode = "http_" + std::to_string(res.statusCode);
+        return res;
+    }
+
+    res.ok = true;
+    return res;
+}
+
 } // namespace a3fr::http

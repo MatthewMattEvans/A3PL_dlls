@@ -1,0 +1,128 @@
+#include "a3fr/photo_upload.hpp"
+#include "a3fr/http_client.hpp"
+#include "a3fr/image_codec.hpp"
+#include "a3fr/media_cache.hpp"
+#include "a3fr/sandbox.hpp"
+#include "a3fr/version.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace a3fr::photo {
+
+namespace {
+
+constexpr std::size_t kMaxUploadRespBytes = 8192;
+constexpr int         kPollMaxAttempts    = 40; // 40 * 100ms = 4 seconds
+
+// Waits until the screenshot exists and its size stops changing across two polls.
+bool WaitForStableFile(const std::filesystem::path& path) {
+    std::error_code ec;
+    std::uintmax_t prevSize = 0;
+    int stableTicks = 0;
+
+    for (int i = 0; i < kPollMaxAttempts; ++i) {
+        if (std::filesystem::is_regular_file(path, ec) && !ec) {
+            const auto sz = std::filesystem::file_size(path, ec);
+            if (!ec && sz > 0) {
+                if (sz == prevSize) {
+                    ++stableTicks;
+                    if (stableTicks >= 2) {
+                        return true;
+                    }
+                } else {
+                    prevSize = sz;
+                    stableTicks = 0;
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return prevSize > 0;
+}
+
+} // namespace
+
+UploadResult UploadPhoneScreenshot(
+    std::string_view filename,
+    std::string_view token,
+    std::string_view album) {
+    UploadResult out;
+
+    if (token.empty() || token.size() > 128) {
+        out.errorCode = "invalid_token";
+        return out;
+    }
+
+    const auto screenshotPath = sandbox::ResolvePhoneScreenshot(filename);
+    if (!screenshotPath) {
+        out.errorCode = "invalid_filename";
+        return out;
+    }
+
+    if (!WaitForStableFile(*screenshotPath)) {
+        out.errorCode = "screenshot_not_found";
+        return out;
+    }
+
+    const auto encoded = codec::CompressFileToJpeg(*screenshotPath, 1600, 0.85f);
+
+    // Always delete the temporary Arma screenshot immediately after reading it.
+    std::error_code rmEc;
+    std::filesystem::remove(*screenshotPath, rmEc);
+
+    if (!encoded.ok) {
+        out.errorCode = encoded.errorCode.empty() ? "encode_failed" : encoded.errorCode;
+        return out;
+    }
+
+    std::vector<std::pair<std::string, std::string>> fields;
+    fields.emplace_back("token", std::string(token));
+    if (!album.empty()) {
+        fields.emplace_back("album", std::string(album));
+    }
+
+    const auto resp = http::PostHttpsMultipart(
+        kAllowedHost,
+        L"/api/client-dll/photo-upload",
+        fields,
+        "photo",
+        "capture.jpg",
+        "image/jpeg",
+        encoded.jpegBytes,
+        kMaxUploadRespBytes);
+
+    if (!resp.ok) {
+        out.errorCode = resp.errorCode.empty() ? "upload_failed" : resp.errorCode;
+        return out;
+    }
+
+    // Expected plain-text server response: "OK|<photoId>|<publicUrl>"
+    const std::string body(resp.body.begin(), resp.body.end());
+    if (body.rfind("OK|", 0) != 0) {
+        out.errorCode = "server_rejected";
+        out.errorDetail = body.substr(0, 120);
+        return out;
+    }
+
+    const std::string rest = body.substr(3);
+    const auto sep = rest.find('|');
+    if (sep == std::string::npos) {
+        out.errorCode = "bad_server_response";
+        return out;
+    }
+
+    const std::string publicUrl = rest.substr(sep + 1);
+    if (!publicUrl.empty()) {
+        media::PutImageInCache(publicUrl, encoded.jpegBytes);
+    }
+
+    out.ok = true;
+    out.payload = rest;
+    return out;
+}
+
+} // namespace a3fr::photo
