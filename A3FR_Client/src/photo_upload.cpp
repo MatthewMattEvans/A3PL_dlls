@@ -16,22 +16,29 @@ namespace a3fr::photo {
 namespace {
 
 constexpr std::size_t kMaxUploadRespBytes = 8192;
-constexpr int         kPollMaxAttempts    = 40; // 40 * 100ms = 4 seconds
+constexpr int         kPollMaxAttempts    = 60; // 60 * 100ms = 6 seconds (large 4K PNG flush)
 
-// Waits until the screenshot exists and its size stops changing across two polls.
-bool WaitForStableFile(const std::filesystem::path& path) {
+// Polls default and custom Arma 3 profile screenshot folders until file size stabilizes.
+std::optional<std::filesystem::path> WaitForStableScreenshot(std::string_view filename) {
     std::error_code ec;
+    std::filesystem::path foundPath;
     std::uintmax_t prevSize = 0;
     int stableTicks = 0;
 
     for (int i = 0; i < kPollMaxAttempts; ++i) {
-        if (std::filesystem::is_regular_file(path, ec) && !ec) {
-            const auto sz = std::filesystem::file_size(path, ec);
+        if (foundPath.empty()) {
+            const auto resolved = sandbox::ResolvePhoneScreenshot(filename);
+            if (resolved) {
+                foundPath = *resolved;
+            }
+        }
+        if (!foundPath.empty() && std::filesystem::is_regular_file(foundPath, ec) && !ec) {
+            const auto sz = std::filesystem::file_size(foundPath, ec);
             if (!ec && sz > 0) {
                 if (sz == prevSize) {
                     ++stableTicks;
                     if (stableTicks >= 2) {
-                        return true;
+                        return foundPath;
                     }
                 } else {
                     prevSize = sz;
@@ -41,7 +48,10 @@ bool WaitForStableFile(const std::filesystem::path& path) {
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    return prevSize > 0;
+    if (!foundPath.empty() && prevSize > 0) {
+        return foundPath;
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -57,13 +67,13 @@ UploadResult UploadPhoneScreenshot(
         return out;
     }
 
-    const auto screenshotPath = sandbox::ResolvePhoneScreenshot(filename);
-    if (!screenshotPath) {
+    if (!sandbox::IsValidPhoneScreenshotName(filename)) {
         out.errorCode = "invalid_filename";
         return out;
     }
 
-    if (!WaitForStableFile(*screenshotPath)) {
+    const auto screenshotPath = WaitForStableScreenshot(filename);
+    if (!screenshotPath) {
         out.errorCode = "screenshot_not_found";
         return out;
     }
