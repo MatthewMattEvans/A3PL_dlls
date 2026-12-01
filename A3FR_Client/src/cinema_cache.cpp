@@ -17,8 +17,8 @@ namespace a3fr::cinema {
 
 namespace {
 
-constexpr std::uint64_t kMaxMediaBytes = 150ULL * 1024ULL * 1024ULL; // 150 MB max per .ogv/.ogg
-constexpr std::uint64_t kMaxCacheBytes = 500ULL * 1024ULL * 1024ULL; // 500 MB LRU disk quota
+constexpr std::uint64_t kMaxMediaBytes = 250ULL * 1024ULL * 1024ULL; // 250 MB max per .ogv/.ogg (720p)
+constexpr std::uint64_t kMaxCacheBytes = 750ULL * 1024ULL * 1024ULL; // 750 MB LRU disk quota
 constexpr std::size_t   kMaxCacheFiles = 15;
 constexpr const char*   kCacheSubdir   = "cinema";
 
@@ -174,13 +174,13 @@ PrepareResult PrepareVideo(std::string_view rawUrl, const StatusCallback& onStat
         onStatus("converting");
     }
 
-    // Poll every 2s for up to 3 minutes while server converts the YouTube video once.
-    for (int i = 0; i < 90; ++i) {
+    // Poll every 3s for up to 10 minutes while server converts the YouTube video once (720p).
+    for (int i = 0; i < 200; ++i) {
         if (g_cancelFlag.load(std::memory_order_acquire)) {
             out.errorCode = "cancelled";
             return out;
         }
-        std::this_thread::sleep_for(std::chrono::seconds(2));
+        std::this_thread::sleep_for(std::chrono::seconds(3));
 
         const auto st = http::GetHttps(kAllowedHost, statusPath, 4096);
         const std::string stBody(st.body.begin(), st.body.end());
