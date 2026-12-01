@@ -1,8 +1,8 @@
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,5,0,0
- PRODUCTVERSION 0,5,0,0
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -19,12 +19,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Arma 3 Fishers Reborn"
             VALUE "FileDescription",  "Arma 3 Fishers Reborn Client Extension (x64)"
-            VALUE "FileVersion",      "0.5.0.0"
+            VALUE "FileVersion",      "1.0.0.0"
             VALUE "InternalName",     "A3FR_Client_x64"
             VALUE "LegalCopyright",   "Copyright (C) 2026 Arma 3 Fishers Reborn"
             VALUE "OriginalFilename", "A3FR_Client_x64.dll"
             VALUE "ProductName",      "A3FR Client Extension"
-            VALUE "ProductVersion",   "0.5.0"
+            VALUE "ProductVersion",   "1.0.0"
         END
     END
     BLOCK "VarFileInfo"

@@ -198,6 +198,42 @@ int main() {
     std::cout << "[OK] cinema_download(bad_ext): got=" << gotBadCin
               << " kind=" << badCinRes.kind << " body=" << badCinRes.full << "\n";
 
+    // Phase 5: Hardening & stress tests (cinema_list, rapid radio state ops, concurrent cache hits, cancel)
+    const char* cinListArgs[] = {"\"req_cin_list\""};
+    fnArgs(buf, sizeof(buf), "cinema_list", cinListArgs, 1);
+    Reassembled cinListRes;
+    const bool gotCinList = WaitReq("req_cin_list", 10000, cinListRes);
+    std::cout << "[OK] cinema_list: got=" << gotCinList
+              << " kind=" << cinListRes.kind << " len=" << cinListRes.full.size() << "\n";
+
+    bool stressRadioOk = true;
+    for (int i = 0; i < 20; ++i) {
+        const std::string v = "\"" + std::to_string((i % 10) * 0.1) + "\"";
+        const char* va[] = {v.c_str()};
+        const char* ma[] = {(i % 2 == 0) ? "\"1\"" : "\"0\""};
+        if (fnArgs(buf, sizeof(buf), "radio_volume", va, 1) != 0) stressRadioOk = false;
+        if (fnArgs(buf, sizeof(buf), "radio_mute", ma, 1) != 0) stressRadioOk = false;
+    }
+    fnExt(buf, sizeof(buf), "radio_stop");
+    fnExt(buf, sizeof(buf), "cinema_cancel");
+    std::cout << "[OK] stress(radio x20 + cinema_cancel): ok=" << stressRadioOk << "\n";
+
+    // Concurrent burst of 5 image cache hits
+    bool burstOk = true;
+    for (int i = 0; i < 5; ++i) {
+        const std::string rid = "\"req_burst_" + std::to_string(i) + "\"";
+        const char* ba[] = {rid.c_str(), "\"https://fishersreborn.fr/brand/favicon.png\""};
+        fnArgs(buf, sizeof(buf), "fetch_image", ba, 2);
+    }
+    for (int i = 0; i < 5; ++i) {
+        Reassembled br;
+        if (!WaitReq("req_burst_" + std::to_string(i), 10000, br) || br.kind != "image") {
+            burstOk = false;
+        }
+    }
+    std::cout << "[OK] stress(fetch_image burst x5): ok=" << burstOk << "\n";
+    fnExt(buf, sizeof(buf), "cache_clear");
+
     fnExt(buf, sizeof(buf), "shutdown");
     std::cout << "[OK] shutdown: " << buf << "\n";
 
@@ -207,6 +243,8 @@ int main() {
          gotBad && badRes.kind == "error" && badRes.full == "blocked_url" &&
          gotBadUp && badUpRes.kind == "error" && badUpRes.full == "invalid_filename" &&
          gotBadCin && badCinRes.kind == "error" && badCinRes.full == "unsupported_format" &&
+         gotCinList && cinListRes.kind == "cinema_list" && !cinListRes.full.empty() &&
+         stressRadioOk && burstOk &&
          got1 && img1.kind == "image" && img1.full.rfind("data:image/png;base64,", 0) == 0 &&
          got2 && img2.kind == "image" && img1.full == img2.full);
 
