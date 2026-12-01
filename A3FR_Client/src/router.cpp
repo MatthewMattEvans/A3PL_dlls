@@ -247,6 +247,25 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
         return {0, "OK|removed=" + std::to_string(removed)};
     }
 
+    if (cmd == "cinema_list") {
+        if (args.size() < 1 || args[0].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId = args[0];
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId]() {
+            const auto res = cinema::FetchLibraryJson();
+            if (res.ok) {
+                CallbackDispatcher::Instance().Emit(reqId, "cinema_list", res.payload);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, "");
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
     if (cmd == "shutdown") {
         cinema::CancelActiveDownload();
         radio::RadioPlayer::Instance().Shutdown();

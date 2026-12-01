@@ -32,6 +32,9 @@ using StatusCallback   = std::function<void(std::string_view status)>;
 // Requests server-side YouTube/.ogv preparation on fishersreborn.fr and polls until ready.
 PrepareResult PrepareVideo(std::string_view rawUrl, const StatusCallback& onStatus);
 
+// Fetches JSON list of pre-converted cinema videos from fishersreborn.fr.
+PrepareResult FetchLibraryJson();
+
 // Downloads an allowed HTTPS .ogv / .ogg cinema file from fishersreborn.fr into the
 // local LRU cache, emitting throttled progress percentages.
 DownloadResult DownloadMediaFile(std::string_view url, const ProgressCallback& onProgress);

@@ -198,6 +198,18 @@ PrepareResult PrepareVideo(std::string_view rawUrl, const StatusCallback& onStat
     return out;
 }
 
+PrepareResult FetchLibraryJson() {
+    PrepareResult out;
+    const auto res = http::GetHttps(kAllowedHost, L"/api/client-dll/cinema/list", 131072);
+    if (!res.ok) {
+        out.errorCode = res.errorCode.empty() ? "list_failed" : res.errorCode;
+        return out;
+    }
+    out.ok = true;
+    out.payload.assign(res.body.begin(), res.body.end());
+    return out;
+}
+
 DownloadResult DownloadMediaFile(std::string_view url, const ProgressCallback& onProgress) {
     DownloadResult out;
     g_cancelFlag.store(false, std::memory_order_release);
