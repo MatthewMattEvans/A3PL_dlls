@@ -1,5 +1,6 @@
 #include "a3fr/router.hpp"
 #include "a3fr/callback.hpp"
+#include "a3fr/cinema_cache.hpp"
 #include "a3fr/media_cache.hpp"
 #include "a3fr/photo_upload.hpp"
 #include "a3fr/radio_player.hpp"
@@ -180,7 +181,51 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
                    "|vol=" + std::to_string(static_cast<int>(st.volume * 100.0f + 0.5f))};
     }
 
+    // Phase 4: Async HTTPS Cinema .ogv/.ogg download with progress callbacks & LRU cache.
+    if (cmd == "cinema_download") {
+        if (args.size() < 2 || args[0].empty() || args[1].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId = args[0];
+        const std::string url   = args[1];
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId, url]() {
+            const auto res = cinema::DownloadMediaFile(
+                url,
+                [&reqId](int pct, std::uint64_t dl, std::uint64_t total) {
+                    const std::string p =
+                        std::to_string(pct) + "|" + std::to_string(dl) + "|" + std::to_string(total);
+                    CallbackDispatcher::Instance().Emit(reqId, "progress", p);
+                });
+            if (res.ok) {
+                CallbackDispatcher::Instance().Emit(reqId, "cinema_ready", res.localPath);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, "");
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
+    if (cmd == "cinema_cancel") {
+        cinema::CancelActiveDownload();
+        return {0, "OK|cancelled"};
+    }
+
+    if (cmd == "cinema_stats") {
+        const auto st = cinema::GetCacheStats();
+        return {0, "OK|files=" + std::to_string(st.fileCount) +
+                   "|bytes=" + std::to_string(st.totalBytes)};
+    }
+
+    if (cmd == "cinema_clear") {
+        const std::size_t removed = cinema::ClearCache();
+        return {0, "OK|removed=" + std::to_string(removed)};
+    }
+
     if (cmd == "shutdown") {
+        cinema::CancelActiveDownload();
         radio::RadioPlayer::Instance().Shutdown();
         WorkerQueue::Instance().Shutdown();
         return {0, "OK|stopped"};

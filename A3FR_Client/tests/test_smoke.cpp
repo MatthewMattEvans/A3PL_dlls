@@ -187,6 +187,17 @@ int main() {
     fnExt(buf, sizeof(buf), "radio_status");
     std::cout << "[OK] radio_status: rcVol=" << rcVol << " body=" << buf << "\n";
 
+    // Phase 4: CinemaCache stats + security checks (blocked host + unsupported extension)
+    fnExt(buf, sizeof(buf), "cinema_stats");
+    std::cout << "[OK] cinema_stats: " << buf << "\n";
+
+    const char* badCinExt[] = {"\"req_cin_ext\"", "\"https://fishersreborn.fr/uploads/cinema/bad.exe\""};
+    fnArgs(buf, sizeof(buf), "cinema_download", badCinExt, 2);
+    Reassembled badCinRes;
+    const bool gotBadCin = WaitReq("req_cin_ext", 5000, badCinRes);
+    std::cout << "[OK] cinema_download(bad_ext): got=" << gotBadCin
+              << " kind=" << badCinRes.kind << " body=" << badCinRes.full << "\n";
+
     fnExt(buf, sizeof(buf), "shutdown");
     std::cout << "[OK] shutdown: " << buf << "\n";
 
@@ -195,6 +206,7 @@ int main() {
          rcBadRadio != 0 && rcBadRadioLocal != 0 && rcVol == 0 &&
          gotBad && badRes.kind == "error" && badRes.full == "blocked_url" &&
          gotBadUp && badUpRes.kind == "error" && badUpRes.full == "invalid_filename" &&
+         gotBadCin && badCinRes.kind == "error" && badCinRes.full == "unsupported_format" &&
          got1 && img1.kind == "image" && img1.full.rfind("data:image/png;base64,", 0) == 0 &&
          got2 && img2.kind == "image" && img1.full == img2.full);
 

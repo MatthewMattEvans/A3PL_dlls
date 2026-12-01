@@ -4,6 +4,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <fstream>
 #include <string>
 
 namespace a3fr::http {
@@ -288,6 +289,164 @@ Response PostHttpsMultipart(
         return res;
     }
 
+    res.ok = true;
+    return res;
+}
+
+FileDownloadResult DownloadHttpsToFile(
+    const std::wstring& host,
+    const std::wstring& path,
+    const std::filesystem::path& destFile,
+    std::uint64_t maxBytes,
+    const std::atomic<bool>& cancelFlag,
+    const ProgressFn& onProgress) {
+    FileDownloadResult res;
+
+    WinHttpHandle session(WinHttpOpen(
+        L"A3FR_Client/0.5",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        0));
+    if (!session.h) {
+        res.errorCode = "winhttp_open_failed";
+        return res;
+    }
+
+    WinHttpSetTimeouts(session.h, 5000, 5000, 15000, 30000);
+
+    WinHttpHandle connect(WinHttpConnect(session.h, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!connect.h) {
+        res.errorCode = "connect_failed";
+        return res;
+    }
+
+    WinHttpHandle request(WinHttpOpenRequest(
+        connect.h,
+        L"GET",
+        path.c_str(),
+        nullptr,
+        WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE));
+    if (!request.h) {
+        res.errorCode = "request_open_failed";
+        return res;
+    }
+
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request.h, nullptr)) {
+        res.errorCode = "network_error";
+        return res;
+    }
+
+    DWORD status = 0;
+    DWORD statusSize = sizeof(status);
+    if (!WinHttpQueryHeaders(
+            request.h,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            &status,
+            &statusSize,
+            WINHTTP_NO_HEADER_INDEX)) {
+        res.errorCode = "header_error";
+        return res;
+    }
+    res.statusCode = static_cast<int>(status);
+    if (res.statusCode != 200) {
+        res.errorCode = "http_" + std::to_string(res.statusCode);
+        return res;
+    }
+
+    wchar_t clBuf[64] = {};
+    DWORD clSize = sizeof(clBuf);
+    if (WinHttpQueryHeaders(
+            request.h,
+            WINHTTP_QUERY_CONTENT_LENGTH,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            clBuf,
+            &clSize,
+            WINHTTP_NO_HEADER_INDEX)) {
+        try {
+            res.totalBytes = std::stoull(std::wstring(clBuf));
+        } catch (...) {
+            res.totalBytes = 0;
+        }
+        if (res.totalBytes > maxBytes) {
+            res.errorCode = "too_large";
+            return res;
+        }
+    }
+
+    std::ofstream out(destFile, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        res.errorCode = "disk_open_failed";
+        return res;
+    }
+
+    uint8_t chunk[32768];
+    while (true) {
+        if (cancelFlag.load(std::memory_order_acquire)) {
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(destFile, ec);
+            res.errorCode = "cancelled";
+            return res;
+        }
+
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request.h, &available)) {
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(destFile, ec);
+            res.errorCode = "read_error";
+            return res;
+        }
+        if (available == 0) {
+            break;
+        }
+
+        const DWORD toRead = (std::min)(available, static_cast<DWORD>(sizeof(chunk)));
+        DWORD readBytes = 0;
+        if (!WinHttpReadData(request.h, chunk, toRead, &readBytes)) {
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(destFile, ec);
+            res.errorCode = "read_error";
+            return res;
+        }
+        if (readBytes == 0) {
+            break;
+        }
+
+        if (res.bytesDownloaded + readBytes > maxBytes) {
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(destFile, ec);
+            res.errorCode = "too_large";
+            return res;
+        }
+
+        out.write(reinterpret_cast<const char*>(chunk), static_cast<std::streamsize>(readBytes));
+        if (!out) {
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(destFile, ec);
+            res.errorCode = "disk_write_failed";
+            return res;
+        }
+
+        res.bytesDownloaded += readBytes;
+        if (onProgress) {
+            onProgress(res.bytesDownloaded, res.totalBytes);
+        }
+    }
+
+    out.flush();
+    out.close();
     res.ok = true;
     return res;
 }
