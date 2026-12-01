@@ -41,6 +41,13 @@ FileDownloadResult DownloadHttpsToFile(
     const std::atomic<bool>& cancelFlag,
     const ProgressFn& onProgress);
 
+// Performs a strict HTTPS application/x-www-form-urlencoded POST (no redirects, TLS required).
+Response PostHttpsForm(
+    const std::wstring& host,
+    const std::wstring& path,
+    const std::vector<std::pair<std::string, std::string>>& fields,
+    std::size_t maxRespBytes);
+
 // Performs a strict HTTPS multipart/form-data POST (no redirects, TLS required).
 Response PostHttpsMultipart(
     const std::wstring& host,

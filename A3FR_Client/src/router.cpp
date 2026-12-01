@@ -181,6 +181,29 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
                    "|vol=" + std::to_string(static_cast<int>(st.volume * 100.0f + 0.5f))};
     }
 
+    // Phase 4: Async server-side YouTube/.ogv preparation on fishersreborn.fr.
+    if (cmd == "cinema_prepare") {
+        if (args.size() < 2 || args[0].empty() || args[1].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId = args[0];
+        const std::string url   = args[1];
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId, url]() {
+            const auto res = cinema::PrepareVideo(url, [&reqId](std::string_view status) {
+                CallbackDispatcher::Instance().Emit(reqId, "progress", status);
+            });
+            if (res.ok) {
+                CallbackDispatcher::Instance().Emit(reqId, "cinema_prepared", res.payload);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, "");
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
     // Phase 4: Async HTTPS Cinema .ogv/.ogg download with progress callbacks & LRU cache.
     if (cmd == "cinema_download") {
         if (args.size() < 2 || args[0].empty() || args[1].empty()) {

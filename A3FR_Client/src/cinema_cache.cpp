@@ -1,6 +1,7 @@
 #include "a3fr/cinema_cache.hpp"
 #include "a3fr/http_client.hpp"
 #include "a3fr/sandbox.hpp"
+#include "a3fr/version.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace a3fr::cinema {
@@ -116,6 +118,85 @@ void EnforceQuotaLocked(const std::filesystem::path& dir) {
 }
 
 } // namespace
+
+PrepareResult PrepareVideo(std::string_view rawUrl, const StatusCallback& onStatus) {
+    PrepareResult out;
+    g_cancelFlag.store(false, std::memory_order_release);
+
+    if (rawUrl.empty() || rawUrl.size() > 512) {
+        out.errorCode = "invalid_url";
+        return out;
+    }
+
+    auto parseReady = [](const std::string& body, std::string& outPayload) -> bool {
+        // Expected: "READY|<dur>|<ogvUrl>|<oggUrl>"
+        if (body.rfind("READY|", 0) != 0) return false;
+        const std::size_t p1 = body.find('|', 6);
+        if (p1 == std::string::npos) return false;
+        outPayload = body.substr(p1 + 1);
+        return !outPayload.empty();
+    };
+
+    const auto resp = http::PostHttpsForm(
+        kAllowedHost,
+        L"/api/client-dll/cinema/prepare",
+        {{"url", std::string(rawUrl)}},
+        4096);
+
+    const std::string body(resp.body.begin(), resp.body.end());
+    if (!resp.ok) {
+        if (body.rfind("ERR|", 0) == 0) {
+            out.errorCode = body.substr(4);
+        } else {
+            out.errorCode = resp.errorCode.empty() ? "prepare_failed" : resp.errorCode;
+        }
+        return out;
+    }
+
+    if (parseReady(body, out.payload)) {
+        out.ok = true;
+        return out;
+    }
+
+    if (body.rfind("CONVERTING|", 0) != 0) {
+        out.errorCode = (body.rfind("ERR|", 0) == 0) ? body.substr(4) : "bad_server_response";
+        return out;
+    }
+
+    const std::string ytId = body.substr(11);
+    if (ytId.size() != 11) {
+        out.errorCode = "bad_video_id";
+        return out;
+    }
+    const std::wstring statusPath = L"/api/client-dll/cinema/status/" + std::wstring(ytId.begin(), ytId.end());
+
+    if (onStatus) {
+        onStatus("converting");
+    }
+
+    // Poll every 2s for up to 3 minutes while server converts the YouTube video once.
+    for (int i = 0; i < 90; ++i) {
+        if (g_cancelFlag.load(std::memory_order_acquire)) {
+            out.errorCode = "cancelled";
+            return out;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+
+        const auto st = http::GetHttps(kAllowedHost, statusPath, 4096);
+        const std::string stBody(st.body.begin(), st.body.end());
+        if (st.ok && parseReady(stBody, out.payload)) {
+            out.ok = true;
+            return out;
+        }
+        if (stBody.rfind("ERR|", 0) == 0) {
+            out.errorCode = stBody.substr(4);
+            return out;
+        }
+    }
+
+    out.errorCode = "conversion_timeout";
+    return out;
+}
 
 DownloadResult DownloadMediaFile(std::string_view url, const ProgressCallback& onProgress) {
     DownloadResult out;

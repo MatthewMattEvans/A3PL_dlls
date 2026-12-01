@@ -20,7 +20,17 @@ struct CacheStats {
     std::uint64_t totalBytes = 0;
 };
 
+struct PrepareResult {
+    bool        ok = false;
+    std::string payload; // "<ogvUrl>|<oggUrl>"
+    std::string errorCode;
+};
+
 using ProgressCallback = std::function<void(int percent, std::uint64_t downloaded, std::uint64_t total)>;
+using StatusCallback   = std::function<void(std::string_view status)>;
+
+// Requests server-side YouTube/.ogv preparation on fishersreborn.fr and polls until ready.
+PrepareResult PrepareVideo(std::string_view rawUrl, const StatusCallback& onStatus);
 
 // Downloads an allowed HTTPS .ogv / .ogg cinema file from fishersreborn.fr into the
 // local LRU cache, emitting throttled progress percentages.
