@@ -260,6 +260,17 @@ int main() {
         fnArgs(buf, sizeof(buf), "tex_clear", clrArgs, 1);
     }
 
+    // V2.2: VideoPlayer security checks (blocked host + bad extension + status/stop)
+    const char* badVidArgs[] = {"\"req_vid_bad\"", "\"vid_slot\"", "\"https://fishersreborn.fr/uploads/cinema/bad.exe\""};
+    fnArgs(buf, sizeof(buf), "video_play", badVidArgs, 3);
+    Reassembled badVidRes;
+    const bool gotBadVid = WaitReq("req_vid_bad", 5000, badVidRes);
+    fnExt(buf, sizeof(buf), "video_status");
+    std::cout << "[OK] V2.2 video_play(bad_ext): got=" << gotBadVid
+              << " kind=" << badVidRes.kind << " body=" << badVidRes.full
+              << " status=" << buf << "\n";
+    fnExt(buf, sizeof(buf), "video_stop");
+
     fnExt(buf, sizeof(buf), "shutdown");
     std::cout << "[OK] shutdown: " << buf << "\n";
 
@@ -271,6 +282,7 @@ int main() {
          gotBadCin && badCinRes.kind == "error" && badCinRes.full == "unsupported_format" &&
          gotCinList && cinListRes.kind == "cinema_list" && !cinListRes.full.empty() &&
          stressRadioOk && burstOk && texOk &&
+         gotBadVid && badVidRes.kind == "error" && badVidRes.full == "unsupported_format" &&
          got1 && img1.kind == "image" && img1.full.rfind("data:image/png;base64,", 0) == 0 &&
          got2 && img2.kind == "image" && img1.full == img2.full);
 

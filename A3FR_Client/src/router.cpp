@@ -7,6 +7,7 @@
 #include "a3fr/sandbox.hpp"
 #include "a3fr/texture_store.hpp"
 #include "a3fr/version.hpp"
+#include "a3fr/video_player.hpp"
 #include "a3fr/worker.hpp"
 
 #include <string>
@@ -307,8 +308,94 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
                    "|last_fmt=" + std::to_string(st.lastFormat)};
     }
 
+    // V2.2: Native Media Foundation MP4/H.264 3D video player (instant Pause/Resume/Seek).
+    if (cmd == "video_play") {
+        if (args.size() < 3 || args[0].empty() || args[1].empty() || args[2].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId  = args[0];
+        const std::string slotId = args[1];
+        const std::string url    = args[2];
+        double startSec = 0.0;
+        double vol      = 0.85;
+        bool   loop     = false;
+        if (args.size() >= 4 && !args[3].empty()) {
+            try { startSec = std::stod(args[3]); } catch (...) { startSec = 0.0; }
+        }
+        if (args.size() >= 5 && !args[4].empty()) {
+            try { vol = std::stod(args[4]); } catch (...) { vol = 0.85; }
+        }
+        if (args.size() >= 6 && !args[5].empty()) {
+            loop = (args[5] == "1" || args[5] == "true");
+        }
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId, slotId, url, startSec, vol, loop]() {
+            const auto res = video::VideoPlayer::Instance().PlayUrl(
+                slotId, url, startSec, vol, loop,
+                [&reqId](int pct, std::uint64_t dl, std::uint64_t total) {
+                    const std::string p =
+                        std::to_string(pct) + "|" + std::to_string(dl) + "|" + std::to_string(total);
+                    CallbackDispatcher::Instance().Emit(reqId, "progress", p);
+                });
+            if (res.ok) {
+                const std::string p = slotId + "|" +
+                    std::to_string(static_cast<int>(res.durationSec)) + "|" +
+                    std::to_string(res.width) + "|" + std::to_string(res.height);
+                CallbackDispatcher::Instance().Emit(reqId, "video_ready", p);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, "");
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
+    if (cmd == "video_pause") {
+        return {0, video::VideoPlayer::Instance().Pause() ? "OK|paused" : "OK|idle"};
+    }
+
+    if (cmd == "video_resume") {
+        return {0, video::VideoPlayer::Instance().Resume() ? "OK|resumed" : "OK|idle"};
+    }
+
+    if (cmd == "video_seek") {
+        if (args.size() < 1 || args[0].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        double sec = 0.0;
+        try { sec = std::stod(args[0]); } catch (...) { return {1, "ERR|invalid_seconds"}; }
+        return {0, video::VideoPlayer::Instance().Seek(sec) ? "OK|seeked" : "OK|idle"};
+    }
+
+    if (cmd == "video_volume") {
+        if (args.size() < 1 || args[0].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        double vol = 0.85;
+        try { vol = std::stod(args[0]); } catch (...) { return {1, "ERR|invalid_volume"}; }
+        video::VideoPlayer::Instance().SetVolume(vol);
+        return {0, "OK|volume"};
+    }
+
+    if (cmd == "video_stop") {
+        video::VideoPlayer::Instance().Stop();
+        return {0, "OK|stopped"};
+    }
+
+    if (cmd == "video_status") {
+        const auto st = video::VideoPlayer::Instance().GetStatus();
+        return {0, "OK|playing=" + std::string(st.playing ? "1" : "0") +
+                   "|paused=" + std::string(st.paused ? "1" : "0") +
+                   "|pos=" + std::to_string(static_cast<int>(st.positionSec)) +
+                   "|dur=" + std::to_string(static_cast<int>(st.durationSec)) +
+                   "|vol=" + std::to_string(st.volumePct) +
+                   "|slot=" + st.slotId};
+    }
+
     if (cmd == "shutdown") {
         cinema::CancelActiveDownload();
+        video::VideoPlayer::Instance().Shutdown();
         radio::RadioPlayer::Instance().Shutdown();
         tex::ClearAll();
         WorkerQueue::Instance().Shutdown();

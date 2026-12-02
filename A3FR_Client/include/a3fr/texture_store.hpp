@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace a3fr::tex {
 
@@ -21,8 +22,11 @@ struct StoreStats {
 };
 
 // Downloads an allowed HTTPS image from fishersreborn.fr (via LRU disk cache),
-// decodes it to 32-bit BGRA via WIC, and stores it under slotId for Arma 3 2.22.
+// decodes it to 32-bit RGBA via WIC, and stores it under slotId for Arma 3 2.22.
 SetResult SetSlotFromUrl(std::string_view slotId, std::string_view url);
+
+// Pushes a decoded RGBA8888 video frame directly into slotId and marks it dirty.
+void SetSlotRawRgba(std::string_view slotId, uint32_t width, uint32_t height, std::vector<uint8_t>&& rgba);
 
 // Engine callbacks invoked by Arma 3 2.22 Extension Texture Source on its texture thread.
 bool HasSlotUpdate(const char* uniqueName);

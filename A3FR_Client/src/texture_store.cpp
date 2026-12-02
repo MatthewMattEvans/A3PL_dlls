@@ -125,6 +125,21 @@ SetResult SetSlotFromUrl(std::string_view slotId, std::string_view url) {
     return out;
 }
 
+void SetSlotRawRgba(std::string_view slotId, uint32_t width, uint32_t height, std::vector<uint8_t>&& rgba) {
+    if (!IsValidSlotId(slotId) || width == 0 || height == 0 ||
+        rgba.size() < static_cast<std::size_t>(width) * height * 4) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_texMutex);
+    auto& entry = g_slots[std::string(slotId)];
+    entry.width  = width;
+    entry.height = height;
+    entry.bgra   = std::move(rgba);
+    entry.dirty  = true;
+    entry.seq    = ++g_seqCounter;
+    EnforceMemoryCapLocked();
+}
+
 bool HasSlotUpdate(const char* uniqueName) {
     if (!uniqueName || !*uniqueName) {
         return false;

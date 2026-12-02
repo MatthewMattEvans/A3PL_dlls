@@ -25,6 +25,7 @@ add_library(A3FR_Client SHARED
     src/radio_player.cpp
     src/cinema_cache.cpp
     src/texture_store.cpp
+    src/video_player.cpp
     src/router.cpp
     resources/version.rc
 )
@@ -59,6 +60,7 @@ target_link_libraries(A3FR_Client PRIVATE
     winhttp
     windowscodecs
     mfplat
+    mfreadwrite
     mfuuid
     shell32
     ole32
