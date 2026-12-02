@@ -5,6 +5,7 @@
 #include "a3fr/photo_upload.hpp"
 #include "a3fr/radio_player.hpp"
 #include "a3fr/sandbox.hpp"
+#include "a3fr/texture_store.hpp"
 #include "a3fr/version.hpp"
 #include "a3fr/worker.hpp"
 
@@ -266,9 +267,50 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
         return {0, "QUEUED|" + reqId};
     }
 
+    // V2.1: Arma 3 2.22 dynamic 3D textures (WIC HTTPS -> RVExtensionFillTextureSource).
+    if (cmd == "tex_set_url") {
+        if (args.size() < 3 || args[0].empty() || args[1].empty() || args[2].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId  = args[0];
+        const std::string slotId = args[1];
+        const std::string url    = args[2];
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId, slotId, url]() {
+            const auto res = tex::SetSlotFromUrl(slotId, url);
+            if (res.ok) {
+                const std::string payload =
+                    slotId + "|" + std::to_string(res.width) + "|" + std::to_string(res.height);
+                CallbackDispatcher::Instance().Emit(reqId, "tex_ready", payload);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, "");
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
+    if (cmd == "tex_clear") {
+        if (args.size() < 1 || args[0].empty()) {
+            tex::ClearAll();
+            return {0, "OK|cleared_all"};
+        }
+        const bool removed = tex::ClearSlot(args[0]);
+        return {0, std::string("OK|removed=") + (removed ? "1" : "0")};
+    }
+
+    if (cmd == "tex_stats") {
+        const auto st = tex::GetStats();
+        return {0, "OK|slots=" + std::to_string(st.slotCount) +
+                   "|bytes=" + std::to_string(st.totalBytes) +
+                   "|last_fmt=" + std::to_string(st.lastFormat)};
+    }
+
     if (cmd == "shutdown") {
         cinema::CancelActiveDownload();
         radio::RadioPlayer::Instance().Shutdown();
+        tex::ClearAll();
         WorkerQueue::Instance().Shutdown();
         return {0, "OK|stopped"};
     }

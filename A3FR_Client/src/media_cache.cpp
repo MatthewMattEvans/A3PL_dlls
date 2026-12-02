@@ -165,8 +165,8 @@ std::string BuildDataUri(const char* mime, const std::vector<uint8_t>& bytes) {
 
 } // namespace
 
-FetchResult FetchImageDataUri(std::string_view url) {
-    FetchResult out;
+RawFetchResult FetchImageBytes(std::string_view url) {
+    RawFetchResult out;
 
     const auto validated = sandbox::ValidateHttpsUrl(url);
     if (!validated) {
@@ -194,15 +194,14 @@ FetchResult FetchImageDataUri(std::string_view url) {
             if (ReadFileBytes(*candidate, bytes)) {
                 const auto fmt = DetectImageFormat(bytes);
                 if (fmt.mime) {
-                    // Touch mtime to maintain LRU ordering.
                     std::filesystem::last_write_time(*candidate, std::filesystem::file_time_type::clock::now(), ec);
                     out.ok = true;
                     out.fromCache = true;
-                    out.dataUri = BuildDataUri(fmt.mime, bytes);
+                    out.mime = fmt.mime;
+                    out.bytes = std::move(bytes);
                     return out;
                 }
             }
-            // Corrupted cache file: discard and re-fetch.
             std::filesystem::remove(*candidate, ec);
         }
     }
@@ -232,7 +231,21 @@ FetchResult FetchImageDataUri(std::string_view url) {
 
     out.ok = true;
     out.fromCache = false;
-    out.dataUri = BuildDataUri(fmt.mime, resp.body);
+    out.mime = fmt.mime;
+    out.bytes = std::move(resp.body);
+    return out;
+}
+
+FetchResult FetchImageDataUri(std::string_view url) {
+    FetchResult out;
+    const auto raw = FetchImageBytes(url);
+    if (!raw.ok) {
+        out.errorCode = raw.errorCode;
+        return out;
+    }
+    out.ok = true;
+    out.fromCache = raw.fromCache;
+    out.dataUri = BuildDataUri(raw.mime.c_str(), raw.bytes);
     return out;
 }
 

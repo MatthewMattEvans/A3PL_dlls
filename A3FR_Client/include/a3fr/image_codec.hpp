@@ -23,6 +23,19 @@ struct EncodeResult {
     std::string          errorCode;
 };
 
+struct DecodeResult {
+    bool                 ok = false;
+    std::vector<uint8_t> bgraPixels; // tightly packed 4 bytes/pixel (BGRA8888)
+    uint32_t             width  = 0;
+    uint32_t             height = 0;
+    std::string          errorCode;
+};
+
+// Decodes an in-memory image (JPG/PNG/WebP/GIF) via WIC into tightly packed 32-bit BGRA.
+DecodeResult DecodeMemoryToBgra(
+    const std::vector<uint8_t>& imageBytes,
+    uint32_t maxDim = 2048);
+
 // Decodes an image file via Windows Imaging Component (WIC), optionally crops to a
 // normalized viewfinder rect, downscales if larger than maxDim, and encodes as JPEG.
 EncodeResult CompressFileToJpeg(

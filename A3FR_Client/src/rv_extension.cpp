@@ -1,8 +1,10 @@
 #include "a3fr/callback.hpp"
 #include "a3fr/router.hpp"
+#include "a3fr/texture_store.hpp"
 #include "a3fr/version.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -61,6 +63,22 @@ __declspec(dllexport) int RVExtensionArgs(
     const auto res = a3fr::DispatchCommand(function, args);
     WriteOutput(output, outputSize, res.body);
     return res.code;
+}
+
+// Arma 3 2.22 Extension Texture Source exports.
+__declspec(dllexport) bool __stdcall RVExtensionHasTextureSourceUpdate(const char* uniqueName) {
+    return a3fr::tex::HasSlotUpdate(uniqueName);
+}
+
+__declspec(dllexport) void __stdcall RVExtensionFillTextureSource(
+    const char* uniqueName,
+    uint16_t width,
+    uint16_t height,
+    uint16_t pitch,
+    uint8_t mipLevel,
+    uint32_t format,
+    void* buffer) {
+    a3fr::tex::FillTextureBuffer(uniqueName, width, height, pitch, mipLevel, format, buffer);
 }
 
 } // extern "C"

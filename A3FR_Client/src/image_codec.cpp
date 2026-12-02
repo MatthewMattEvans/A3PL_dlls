@@ -203,4 +203,97 @@ EncodeResult CompressFileToJpeg(
     return res;
 }
 
+DecodeResult DecodeMemoryToBgra(const std::vector<uint8_t>& imageBytes, uint32_t maxDim) {
+    DecodeResult res;
+    if (imageBytes.empty()) {
+        res.errorCode = "empty_input";
+        return res;
+    }
+
+    ComScope com;
+
+    ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&factory)))) {
+        res.errorCode = "wic_factory_failed";
+        return res;
+    }
+
+    ComPtr<IWICStream> wicStream;
+    if (FAILED(factory->CreateStream(&wicStream)) ||
+        FAILED(wicStream->InitializeFromMemory(
+            const_cast<BYTE*>(imageBytes.data()),
+            static_cast<DWORD>(imageBytes.size())))) {
+        res.errorCode = "wic_stream_failed";
+        return res;
+    }
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromStream(
+            wicStream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder))) {
+        res.errorCode = "decode_failed";
+        return res;
+    }
+
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame))) {
+        res.errorCode = "frame_failed";
+        return res;
+    }
+
+    UINT srcW = 0, srcH = 0;
+    if (FAILED(frame->GetSize(&srcW, &srcH)) || srcW == 0 || srcH == 0) {
+        res.errorCode = "invalid_dimensions";
+        return res;
+    }
+
+    UINT dstW = srcW;
+    UINT dstH = srcH;
+    ComPtr<IWICBitmapSource> source = frame;
+
+    if (maxDim > 0 && (srcW > maxDim || srcH > maxDim)) {
+        const double scale = (std::min)(
+            static_cast<double>(maxDim) / static_cast<double>(srcW),
+            static_cast<double>(maxDim) / static_cast<double>(srcH));
+        dstW = (std::max)(1u, static_cast<UINT>(srcW * scale + 0.5));
+        dstH = (std::max)(1u, static_cast<UINT>(srcH * scale + 0.5));
+
+        ComPtr<IWICBitmapScaler> scaler;
+        if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
+            FAILED(scaler->Initialize(source.Get(), dstW, dstH, WICBitmapInterpolationModeFant))) {
+            res.errorCode = "scale_failed";
+            return res;
+        }
+        source = scaler;
+    }
+
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(
+            source.Get(),
+            GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            nullptr,
+            0.0,
+            WICBitmapPaletteTypeCustom))) {
+        res.errorCode = "convert_failed";
+        return res;
+    }
+
+    const UINT stride = dstW * 4;
+    const std::size_t bufSize = static_cast<std::size_t>(stride) * static_cast<std::size_t>(dstH);
+    res.bgraPixels.resize(bufSize);
+
+    if (FAILED(converter->CopyPixels(nullptr, stride, static_cast<UINT>(bufSize), res.bgraPixels.data()))) {
+        res.bgraPixels.clear();
+        res.errorCode = "copy_pixels_failed";
+        return res;
+    }
+
+    res.ok = true;
+    res.width = dstW;
+    res.height = dstH;
+    return res;
+}
+
 } // namespace a3fr::codec

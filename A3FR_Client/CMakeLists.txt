@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(A3FR_Client VERSION 1.0.0 LANGUAGES CXX RC)
+project(A3FR_Client VERSION 2.0.0 LANGUAGES CXX RC)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "A3FR_Client targets Windows x64 only.")
@@ -24,6 +24,7 @@ add_library(A3FR_Client SHARED
     src/photo_upload.cpp
     src/radio_player.cpp
     src/cinema_cache.cpp
+    src/texture_store.cpp
     src/router.cpp
     resources/version.rc
 )

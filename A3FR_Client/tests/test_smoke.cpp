@@ -16,6 +16,8 @@ using FnVersion = void (*)(char*, int);
 using FnExt     = void (*)(char*, int, const char*);
 using FnArgs    = int (*)(char*, int, const char*, const char**, int);
 using FnRegCb   = void (*)(int (*)(const char*, const char*, const char*));
+using FnHasTex  = bool (__stdcall*)(const char*);
+using FnFillTex = void (__stdcall*)(const char*, uint16_t, uint16_t, uint16_t, uint8_t, uint32_t, void*);
 
 struct Reassembled {
     std::string kind;
@@ -234,6 +236,30 @@ int main() {
     std::cout << "[OK] stress(fetch_image burst x5): ok=" << burstOk << "\n";
     fnExt(buf, sizeof(buf), "cache_clear");
 
+    // V2.1: Arma 3 2.22 Extension Texture Source test
+    auto fnHasTex  = reinterpret_cast<FnHasTex>(GetProcAddress(dll, "RVExtensionHasTextureSourceUpdate"));
+    auto fnFillTex = reinterpret_cast<FnFillTex>(GetProcAddress(dll, "RVExtensionFillTextureSource"));
+    bool texOk = false;
+    if (fnHasTex && fnFillTex) {
+        const char* texArgs[] = {"\"req_tex_1\"", "\"smoke_tex\"", "\"https://fishersreborn.fr/brand/favicon.png\""};
+        fnArgs(buf, sizeof(buf), "tex_set_url", texArgs, 3);
+        Reassembled texRes;
+        if (WaitReq("req_tex_1", 10000, texRes) && texRes.kind == "tex_ready") {
+            const bool dirtyBefore = fnHasTex("smoke_tex");
+            std::vector<uint8_t> pixels(64 * 64 * 4, 0);
+            fnFillTex("smoke_tex", 64, 64, 64 * 4, 0, 87, pixels.data());
+            const bool dirtyAfter = fnHasTex("smoke_tex");
+            uint64_t sum = 0;
+            for (uint8_t b : pixels) sum += b;
+            texOk = dirtyBefore && !dirtyAfter && sum > 0;
+            fnExt(buf, sizeof(buf), "tex_stats");
+            std::cout << "[OK] V2.1 tex_set_url + FillTextureSource: ok=" << texOk
+                      << " payload=" << texRes.full << " stats=" << buf << "\n";
+        }
+        const char* clrArgs[] = {"\"smoke_tex\""};
+        fnArgs(buf, sizeof(buf), "tex_clear", clrArgs, 1);
+    }
+
     fnExt(buf, sizeof(buf), "shutdown");
     std::cout << "[OK] shutdown: " << buf << "\n";
 
@@ -244,7 +270,7 @@ int main() {
          gotBadUp && badUpRes.kind == "error" && badUpRes.full == "invalid_filename" &&
          gotBadCin && badCinRes.kind == "error" && badCinRes.full == "unsupported_format" &&
          gotCinList && cinListRes.kind == "cinema_list" && !cinListRes.full.empty() &&
-         stressRadioOk && burstOk &&
+         stressRadioOk && burstOk && texOk &&
          got1 && img1.kind == "image" && img1.full.rfind("data:image/png;base64,", 0) == 0 &&
          got2 && img2.kind == "image" && img1.full == img2.full);
 

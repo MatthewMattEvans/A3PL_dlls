@@ -21,6 +21,17 @@ struct CacheStats {
     std::uint64_t totalBytes = 0;
 };
 
+struct RawFetchResult {
+    bool                 ok        = false;
+    bool                 fromCache = false;
+    std::vector<uint8_t> bytes;
+    std::string          mime;
+    std::string          errorCode;
+};
+
+// Fetches raw validated image bytes (from local LRU disk cache or via WinHTTP).
+RawFetchResult FetchImageBytes(std::string_view url);
+
 // Fetches an allowed HTTPS image (from local LRU disk cache or via WinHTTP)
 // and returns a ready-to-use "data:image/<type>;base64,..." URI.
 FetchResult FetchImageDataUri(std::string_view url);
