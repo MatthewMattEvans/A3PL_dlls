@@ -271,7 +271,7 @@ DecodeResult DecodeMemoryToBgra(const std::vector<uint8_t>& imageBytes, uint32_t
     if (FAILED(factory->CreateFormatConverter(&converter)) ||
         FAILED(converter->Initialize(
             source.Get(),
-            GUID_WICPixelFormat32bppBGRA,
+            GUID_WICPixelFormat32bppRGBA,
             WICBitmapDitherTypeNone,
             nullptr,
             0.0,

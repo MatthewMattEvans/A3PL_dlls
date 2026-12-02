@@ -15,8 +15,9 @@ namespace {
 
 constexpr std::size_t   kMaxSlots      = 32;
 constexpr std::uint64_t kMaxTotalBytes = 128ULL * 1024ULL * 1024ULL; // 128 MB RAM cap
-constexpr uint32_t      kDxgiRgbaUnorm = 28;
-constexpr uint32_t      kDxgiRgbaSrgb  = 29;
+constexpr uint32_t      kDxgiBgraUnorm = 87;
+constexpr uint32_t      kDxgiBgrxUnorm = 88;
+constexpr uint32_t      kDxgiBgraSrgb  = 91;
 
 struct SlotEntry {
     uint32_t             width  = 0;
@@ -146,7 +147,8 @@ void FillTextureBuffer(
     }
 
     g_lastFormat.store(format, std::memory_order_relaxed);
-    const bool swapRB = (format == kDxgiRgbaUnorm || format == kDxgiRgbaSrgb);
+    // Pixels are stored as RGBA8888 (native for Arma 3 2.22); only swap R<->B for explicit DXGI BGRA formats.
+    const bool swapRB = (format == kDxgiBgraUnorm || format == kDxgiBgrxUnorm || format == kDxgiBgraSrgb);
 
     std::lock_guard<std::mutex> lock(g_texMutex);
     if (!uniqueName || !*uniqueName) {
