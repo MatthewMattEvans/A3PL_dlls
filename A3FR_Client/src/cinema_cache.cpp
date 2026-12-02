@@ -140,7 +140,7 @@ PrepareResult PrepareVideo(std::string_view rawUrl, const StatusCallback& onStat
     const auto resp = http::PostHttpsForm(
         kAllowedHost,
         L"/api/client-dll/cinema/prepare",
-        {{"url", std::string(rawUrl)}},
+        {{"url", std::string(rawUrl)}, {"mode", "mp4"}},
         4096);
 
     const std::string body(resp.body.begin(), resp.body.end());
@@ -168,7 +168,7 @@ PrepareResult PrepareVideo(std::string_view rawUrl, const StatusCallback& onStat
         out.errorCode = "bad_video_id";
         return out;
     }
-    const std::wstring statusPath = L"/api/client-dll/cinema/status/" + std::wstring(ytId.begin(), ytId.end());
+    const std::wstring statusPath = L"/api/client-dll/cinema/status/" + std::wstring(ytId.begin(), ytId.end()) + L"?mode=mp4";
 
     if (onStatus) {
         onStatus("converting");
