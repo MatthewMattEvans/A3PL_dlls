@@ -30,8 +30,8 @@ namespace a3fr::video {
 
 namespace {
 
-constexpr std::uint64_t kMaxVideoBytes = 1536ULL * 1024ULL * 1024ULL; // 1.5 GB max per MP4 (2h 720p)
-constexpr std::uint64_t kMaxCacheBytes = 4096ULL * 1024ULL * 1024ULL; // 4 GB LRU cache
+constexpr std::uint64_t kMaxVideoBytes = 2200ULL * 1024ULL * 1024ULL; // 2.15 GB max per MP4 (2h 1080p)
+constexpr std::uint64_t kMaxCacheBytes = 5120ULL * 1024ULL * 1024ULL; // 5 GB LRU cache
 constexpr std::size_t   kMaxCacheFiles = 10;
 constexpr const char*   kCacheSubdir   = "video";
 

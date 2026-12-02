@@ -191,24 +191,73 @@ void FillTextureBuffer(
                         rowBytes);
         }
     } else {
-        // Fast fixed-point nearest sampling handles arbitrary dimensions, mip levels & RB swizzle.
+        // Fast fixed-point bilinear resampling (8-bit fractional weights) with precomputed X LUT.
+        thread_local std::vector<uint32_t> x0Lut;
+        thread_local std::vector<uint32_t> x1Lut;
+        thread_local std::vector<uint16_t> wxLut;
+        if (x0Lut.size() < width) {
+            x0Lut.resize(width);
+            x1Lut.resize(width);
+            wxLut.resize(width);
+        }
+        const uint32_t maxSrcX = (srcW > 1) ? (srcW - 1) : 0;
+        const uint32_t maxSrcY = (srcH > 1) ? (srcH - 1) : 0;
+        for (uint16_t x = 0; x < width; ++x) {
+            const uint32_t fx = (width > 1 && srcW > 1)
+                ? static_cast<uint32_t>((static_cast<uint64_t>(x) * (srcW - 1) * 256ULL) / (width - 1))
+                : 0;
+            const uint32_t x0 = fx >> 8;
+            x0Lut[x] = x0 * 4;
+            x1Lut[x] = (std::min)(x0 + 1, maxSrcX) * 4;
+            wxLut[x] = static_cast<uint16_t>(fx & 0xFF);
+        }
+
+        const std::size_t srcStride = static_cast<std::size_t>(srcW) * 4;
         for (uint16_t y = 0; y < height; ++y) {
-            const uint32_t sy = (static_cast<uint32_t>(y) * srcH) / height;
-            const uint8_t* srcRow = src + static_cast<std::size_t>(sy) * srcW * 4;
+            const uint32_t fy = (height > 1 && srcH > 1)
+                ? static_cast<uint32_t>((static_cast<uint64_t>(y) * (srcH - 1) * 256ULL) / (height - 1))
+                : 0;
+            const uint32_t y0 = fy >> 8;
+            const uint32_t y1 = (std::min)(y0 + 1, maxSrcY);
+            const uint32_t wy = fy & 0xFF;
+            const uint32_t iwy = 256 - wy;
+
+            const uint8_t* row0 = src + static_cast<std::size_t>(y0) * srcStride;
+            const uint8_t* row1 = src + static_cast<std::size_t>(y1) * srcStride;
             uint8_t* dstRow = dst + static_cast<std::size_t>(y) * pitch;
+
             for (uint16_t x = 0; x < width; ++x) {
-                const uint32_t sx = (static_cast<uint32_t>(x) * srcW) / width;
-                const uint8_t* px = srcRow + static_cast<std::size_t>(sx) * 4;
+                const uint32_t o0 = x0Lut[x];
+                const uint32_t o1 = x1Lut[x];
+                const uint32_t wx = wxLut[x];
+                const uint32_t iwx = 256 - wx;
+
+                const uint32_t w00 = iwx * iwy;
+                const uint32_t w10 = wx  * iwy;
+                const uint32_t w01 = iwx * wy;
+                const uint32_t w11 = wx  * wy;
+
+                const uint8_t* p00 = row0 + o0;
+                const uint8_t* p10 = row0 + o1;
+                const uint8_t* p01 = row1 + o0;
+                const uint8_t* p11 = row1 + o1;
+
+                const uint8_t c0 = static_cast<uint8_t>((p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 32768U) >> 16);
+                const uint8_t c1 = static_cast<uint8_t>((p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 32768U) >> 16);
+                const uint8_t c2 = static_cast<uint8_t>((p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 32768U) >> 16);
+                const uint8_t c3 = static_cast<uint8_t>((p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11 + 32768U) >> 16);
+
+                uint8_t* outPx = dstRow + static_cast<std::size_t>(x) * 4;
                 if (swapRB) {
-                    dstRow[x * 4 + 0] = px[2];
-                    dstRow[x * 4 + 1] = px[1];
-                    dstRow[x * 4 + 2] = px[0];
-                    dstRow[x * 4 + 3] = px[3];
+                    outPx[0] = c2;
+                    outPx[1] = c1;
+                    outPx[2] = c0;
+                    outPx[3] = c3;
                 } else {
-                    dstRow[x * 4 + 0] = px[0];
-                    dstRow[x * 4 + 1] = px[1];
-                    dstRow[x * 4 + 2] = px[2];
-                    dstRow[x * 4 + 3] = px[3];
+                    outPx[0] = c0;
+                    outPx[1] = c1;
+                    outPx[2] = c2;
+                    outPx[3] = c3;
                 }
             }
         }
