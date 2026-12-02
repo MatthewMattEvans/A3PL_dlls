@@ -38,6 +38,7 @@ constexpr const char*   kCacheSubdir   = "video";
 struct MediaEngineNotify final : public IMFMediaEngineNotify {
     std::atomic<ULONG> refCount{1};
     std::atomic<bool>  ended{false};
+    std::atomic<bool>  metadataReady{false};
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -58,6 +59,10 @@ struct MediaEngineNotify final : public IMFMediaEngineNotify {
     HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR /*p1*/, DWORD /*p2*/) override {
         if (event == MF_MEDIA_ENGINE_EVENT_ENDED) {
             ended.store(true, std::memory_order_release);
+        } else if (event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA ||
+                   event == MF_MEDIA_ENGINE_EVENT_CANPLAY ||
+                   event == MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH) {
+            metadataReady.store(true, std::memory_order_release);
         }
         return S_OK;
     }
@@ -285,17 +290,34 @@ void DecodeLoop(
 
     auto wallRef = std::chrono::steady_clock::now();
     double clockOffsetSec = (std::max)(0.0, initialStartSec);
+    auto seekGraceUntil = wallRef + std::chrono::milliseconds(900);
+    bool audioResyncedAfterSeek = (initialStartSec <= 0.05);
 
     auto getMasterClockSec = [&]() -> double {
+        const auto now = std::chrono::steady_clock::now();
+        const double wallSec = clockOffsetSec + std::chrono::duration<double>(now - wallRef).count();
+        if (now < seekGraceUntil) {
+            return wallSec;
+        }
         std::lock_guard<std::mutex> lock(g_state.mutex);
-        if (g_state.audioEngine) {
+        if (g_state.audioEngine && !g_state.audioEngine->IsSeeking()) {
             const double t = g_state.audioEngine->GetCurrentTime();
             if (std::isfinite(t) && t > 0.0) {
-                return t;
+                if (std::abs(t - wallSec) < 2.5) {
+                    return t;
+                }
+                if (!audioResyncedAfterSeek) {
+                    audioResyncedAfterSeek = true;
+                    g_state.audioEngine->SetCurrentTime(wallSec);
+                    if (!g_state.paused.load(std::memory_order_acquire)) {
+                        g_state.audioEngine->Play();
+                    }
+                    seekGraceUntil = now + std::chrono::milliseconds(700);
+                    return wallSec;
+                }
             }
         }
-        const auto now = std::chrono::steady_clock::now();
-        return clockOffsetSec + std::chrono::duration<double>(now - wallRef).count();
+        return wallSec;
     };
 
     int consecutiveErrors = 0;
@@ -319,10 +341,13 @@ void DecodeLoop(
                     }
                 }
             }
+            const auto seekNow = std::chrono::steady_clock::now();
             clockOffsetSec = safeSec;
-            wallRef = std::chrono::steady_clock::now();
+            wallRef = seekNow;
+            seekGraceUntil = seekNow + std::chrono::milliseconds(900);
+            audioResyncedAfterSeek = false;
             lastAudioClock = safeSec;
-            lastAudioMoveAt = wallRef;
+            lastAudioMoveAt = seekNow;
             g_state.positionSec.store(safeSec, std::memory_order_release);
             consecutiveErrors = 0;
             consecutiveDrops  = 0;
@@ -639,18 +664,28 @@ PlayResult VideoPlayer::PlayUrl(
 
             ComPtr<IMFMediaEngine> engine;
             if (SUCCEEDED(factory->CreateInstance(MF_MEDIA_ENGINE_AUDIOONLY, attrs.Get(), &engine))) {
+                const double safeStart = (durSec > 1.5) ? std::clamp(startSec, 0.0, durSec - 1.5) : (std::max)(0.0, startSec);
                 const double clampedVol = std::clamp(volume, 0.0, 1.0);
                 engine->SetVolume(clampedVol);
                 engine->SetLoop(loop ? TRUE : FALSE);
-                engine->SetAutoPlay(TRUE);
+                engine->SetAutoPlay(FALSE);
 
                 BSTR bstrSrc = SysAllocString(destPath->wstring().c_str());
                 if (bstrSrc) {
                     engine->SetSource(bstrSrc);
                     SysFreeString(bstrSrc);
                 }
-                if (startSec > 0.05) {
-                    engine->SetCurrentTime(startSec);
+
+                // Wait for IMFMediaEngine metadata before SetCurrentTime() so latecomer seeks are never ignored.
+                if (safeStart > 0.05) {
+                    for (int w = 0; w < 200; ++w) {
+                        if (notify->metadataReady.load(std::memory_order_acquire) ||
+                            g_state.stopFlag.load(std::memory_order_acquire)) {
+                            break;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    }
+                    engine->SetCurrentTime(safeStart);
                 }
                 engine->Play();
 
@@ -666,6 +701,7 @@ PlayResult VideoPlayer::PlayUrl(
 
     if (comInit) CoUninitialize();
 
+    const double clampedStart = (durSec > 1.5) ? std::clamp(startSec, 0.0, durSec - 1.5) : (std::max)(0.0, startSec);
     {
         std::lock_guard<std::mutex> lock(g_state.mutex);
         g_state.slotId = std::string(slotId);
@@ -673,13 +709,13 @@ PlayResult VideoPlayer::PlayUrl(
     g_state.volume.store(std::clamp(volume, 0.0, 1.0), std::memory_order_release);
     g_state.loop.store(loop, std::memory_order_release);
     g_state.durationSec.store(durSec, std::memory_order_release);
-    g_state.positionSec.store((std::max)(0.0, startSec), std::memory_order_release);
+    g_state.positionSec.store(clampedStart, std::memory_order_release);
     g_state.paused.store(false, std::memory_order_release);
     g_state.playing.store(true, std::memory_order_release);
     g_state.pendingSeekSec.store(-1.0, std::memory_order_release);
     g_state.framesDecoded.store(0, std::memory_order_release);
 
-    g_state.decodeThread = std::thread(DecodeLoop, *destPath, std::string(slotId), vidW, vidH, startSec);
+    g_state.decodeThread = std::thread(DecodeLoop, *destPath, std::string(slotId), vidW, vidH, clampedStart);
 
     res.ok = true;
     res.width = vidW;
