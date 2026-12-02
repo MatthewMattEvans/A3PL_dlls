@@ -270,6 +270,7 @@ void DecodeLoop(
     }
 
     auto seekReader = [&](double sec) {
+        reader->Flush(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM));
         PROPVARIANT var;
         PropVariantInit(&var);
         var.vt = VT_I8;
@@ -297,13 +298,27 @@ void DecodeLoop(
         return clockOffsetSec + std::chrono::duration<double>(now - wallRef).count();
     };
 
+    int consecutiveErrors = 0;
+
     while (!g_state.stopFlag.load(std::memory_order_acquire)) {
         const double reqSeek = g_state.pendingSeekSec.exchange(-1.0, std::memory_order_acq_rel);
         if (reqSeek >= 0.0) {
-            seekReader(reqSeek);
-            clockOffsetSec = reqSeek;
+            const double dur = g_state.durationSec.load(std::memory_order_acquire);
+            const double safeSec = (dur > 1.5) ? std::clamp(reqSeek, 0.0, dur - 1.5) : (std::max)(0.0, reqSeek);
+            seekReader(safeSec);
+            {
+                std::lock_guard<std::mutex> lock(g_state.mutex);
+                if (g_state.audioEngine) {
+                    g_state.audioEngine->SetCurrentTime(safeSec);
+                    if (!g_state.paused.load(std::memory_order_acquire)) {
+                        g_state.audioEngine->Play();
+                    }
+                }
+            }
+            clockOffsetSec = safeSec;
             wallRef = std::chrono::steady_clock::now();
-            g_state.positionSec.store(reqSeek, std::memory_order_release);
+            g_state.positionSec.store(safeSec, std::memory_order_release);
+            consecutiveErrors = 0;
         }
 
         if (g_state.paused.load(std::memory_order_acquire)) {
@@ -322,7 +337,16 @@ void DecodeLoop(
             static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM),
             0, &streamIdx, &flags, &ts100ns, &sample);
 
-        if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+        if (FAILED(hr)) {
+            if (++consecutiveErrors <= 3 && !g_state.stopFlag.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                continue;
+            }
+            break;
+        }
+        consecutiveErrors = 0;
+
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
             if (g_state.loop.load(std::memory_order_acquire) && !g_state.stopFlag.load(std::memory_order_acquire)) {
                 seekReader(0.0);
                 clockOffsetSec = 0.0;
@@ -339,7 +363,7 @@ void DecodeLoop(
             break;
         }
 
-        if (!sample) {
+        if (!sample || (flags & MF_SOURCE_READERF_STREAMTICK)) {
             continue;
         }
 
@@ -647,12 +671,10 @@ bool VideoPlayer::Resume() {
 
 bool VideoPlayer::Seek(double seconds) {
     if (!g_state.playing.load(std::memory_order_acquire)) return false;
-    const double clamped = (std::max)(0.0, seconds);
+    const double dur = g_state.durationSec.load(std::memory_order_acquire);
+    const double clamped = (dur > 1.5) ? std::clamp(seconds, 0.0, dur - 1.5) : (std::max)(0.0, seconds);
+    // Coalesce rapid seeks inside DecodeLoop so audioEngine & sourceReader stay locked together.
     g_state.pendingSeekSec.store(clamped, std::memory_order_release);
-    std::lock_guard<std::mutex> lock(g_state.mutex);
-    if (g_state.audioEngine) {
-        g_state.audioEngine->SetCurrentTime(clamped);
-    }
     return true;
 }
 
