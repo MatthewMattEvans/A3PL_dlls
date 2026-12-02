@@ -299,6 +299,10 @@ void DecodeLoop(
     };
 
     int consecutiveErrors = 0;
+    int consecutiveDrops  = 0;
+    double lastAudioClock = -1.0;
+    auto lastAudioMoveAt  = std::chrono::steady_clock::now();
+    auto lastFramePushAt  = std::chrono::steady_clock::now();
 
     while (!g_state.stopFlag.load(std::memory_order_acquire)) {
         const double reqSeek = g_state.pendingSeekSec.exchange(-1.0, std::memory_order_acq_rel);
@@ -317,13 +321,17 @@ void DecodeLoop(
             }
             clockOffsetSec = safeSec;
             wallRef = std::chrono::steady_clock::now();
+            lastAudioClock = safeSec;
+            lastAudioMoveAt = wallRef;
             g_state.positionSec.store(safeSec, std::memory_order_release);
             consecutiveErrors = 0;
+            consecutiveDrops  = 0;
         }
 
         if (g_state.paused.load(std::memory_order_acquire)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             wallRef = std::chrono::steady_clock::now();
+            lastAudioMoveAt = wallRef;
             clockOffsetSec = g_state.positionSec.load(std::memory_order_acquire);
             continue;
         }
@@ -338,7 +346,7 @@ void DecodeLoop(
             0, &streamIdx, &flags, &ts100ns, &sample);
 
         if (FAILED(hr)) {
-            if (++consecutiveErrors <= 3 && !g_state.stopFlag.load(std::memory_order_acquire)) {
+            if (++consecutiveErrors <= 5 && !g_state.stopFlag.load(std::memory_order_acquire)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(15));
                 continue;
             }
@@ -372,11 +380,38 @@ void DecodeLoop(
         const double masterSec = getMasterClockSec();
         g_state.positionSec.store(masterSec, std::memory_order_release);
 
-        // Never drop frame #0 so the screen immediately shows the opening frame.
-        if (frameNum > 0 && ptsSec < masterSec - 0.15) {
+        // Detect stalled audio clock and nudge IMFMediaEngine back to Play().
+        const auto nowTp = std::chrono::steady_clock::now();
+        if (std::abs(masterSec - lastAudioClock) > 0.005) {
+            lastAudioClock = masterSec;
+            lastAudioMoveAt = nowTp;
+        } else if (std::chrono::duration_cast<std::chrono::milliseconds>(nowTp - lastAudioMoveAt).count() > 1200) {
+            {
+                std::lock_guard<std::mutex> lock(g_state.mutex);
+                if (g_state.audioEngine && !g_state.paused.load(std::memory_order_acquire)) {
+                    g_state.audioEngine->Play();
+                }
+            }
+            lastAudioMoveAt = nowTp;
+        }
+
+        // If decoding fell far behind (> 1.5s), jump directly to masterSec keyframe instead of dropping forever.
+        if (frameNum > 0 && (masterSec - ptsSec) > 1.5) {
+            seekReader(masterSec);
+            consecutiveDrops = 0;
             continue;
         }
 
+        // Never drop more than 4 consecutive frames or go > 250ms without pushing a frame (prevents freeze spiral).
+        const auto sinceLastPushMs = std::chrono::duration_cast<std::chrono::milliseconds>(nowTp - lastFramePushAt).count();
+        if (frameNum > 0 && ptsSec < masterSec - 0.15 && consecutiveDrops < 4 && sinceLastPushMs < 250) {
+            ++consecutiveDrops;
+            continue;
+        }
+        consecutiveDrops = 0;
+
+        // Pace frame presentation against master clock with a strict 1.5s wall-clock cap so a stalled clock can never deadlock DecodeLoop.
+        const auto waitStart = std::chrono::steady_clock::now();
         while (frameNum > 0 &&
                !g_state.stopFlag.load(std::memory_order_acquire) &&
                !g_state.paused.load(std::memory_order_acquire) &&
@@ -384,6 +419,9 @@ void DecodeLoop(
             const double nowSec = getMasterClockSec();
             const double diff = ptsSec - nowSec;
             if (diff <= 0.004) {
+                break;
+            }
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - waitStart).count() >= 1500) {
                 break;
             }
             const int sleepMs = (std::min)(25, (std::max)(1, static_cast<int>(diff * 1000.0)));
@@ -439,6 +477,7 @@ void DecodeLoop(
                 }
                 tex::SetSlotRawRgba(slotId, width, height, std::move(rgba));
                 g_state.framesDecoded.fetch_add(1, std::memory_order_release);
+                lastFramePushAt = std::chrono::steady_clock::now();
             }
 
             if (locked2d) {
