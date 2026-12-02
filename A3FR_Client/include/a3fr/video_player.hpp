@@ -16,12 +16,14 @@ struct PlayResult {
 };
 
 struct VideoStatus {
-    bool        playing     = false;
-    bool        paused      = false;
-    double      positionSec = 0.0;
-    double      durationSec = 0.0;
-    int         volumePct   = 100;
+    bool        playing       = false;
+    bool        paused        = false;
+    double      positionSec   = 0.0;
+    double      durationSec   = 0.0;
+    int         volumePct     = 100;
+    uint64_t    framesDecoded = 0;
     std::string slotId;
+    std::string lastErr;
 };
 
 using ProgressCallback = std::function<void(int percent, std::uint64_t downloaded, std::uint64_t total)>;

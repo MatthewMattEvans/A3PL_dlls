@@ -66,6 +66,7 @@ struct MediaEngineNotify final : public IMFMediaEngineNotify {
 struct State {
     mutable std::mutex mutex;
     std::thread        decodeThread;
+    std::atomic<bool>  mfStarted{false};
     std::atomic<bool>  stopFlag{false};
     std::atomic<bool>  cancelDownload{false};
     std::atomic<bool>  playing{false};
@@ -75,19 +76,32 @@ struct State {
     std::atomic<double> durationSec{0.0};
     std::atomic<double> positionSec{0.0};
     std::atomic<double> volume{0.85};
+    std::atomic<uint64_t> framesDecoded{0};
     std::string         slotId;
+    std::string         lastErr;
     ComPtr<IMFMediaEngine> audioEngine;
     MediaEngineNotify*  notify = nullptr;
 };
 
 State g_state;
 
+bool EnsureMfStarted() {
+    if (g_state.mfStarted.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (SUCCEEDED(MFStartup(MF_VERSION))) {
+        g_state.mfStarted.store(true, std::memory_order_release);
+        return true;
+    }
+    return false;
+}
+
 std::string HashKeyHex(const std::wstring& host, const std::wstring& path) {
     uint64_t h = 14695981039346656037ULL;
     auto feed = [&h](const std::wstring& s) {
         for (wchar_t ch : s) {
             h ^= static_cast<uint64_t>(ch & 0xFF);
-            h *= 10995981039346656037ULL;
+            h *= 1099511628211ULL;
             h ^= static_cast<uint64_t>((ch >> 8) & 0xFF);
             h *= 1099511628211ULL;
         }
@@ -179,6 +193,12 @@ void StopInternal() {
     g_state.paused.store(false, std::memory_order_release);
     g_state.positionSec.store(0.0, std::memory_order_release);
     g_state.durationSec.store(0.0, std::memory_order_release);
+    g_state.framesDecoded.store(0, std::memory_order_release);
+}
+
+void SetLastErr(const char* err) {
+    std::lock_guard<std::mutex> lock(g_state.mutex);
+    g_state.lastErr = err ? err : "";
 }
 
 void DecodeLoop(
@@ -189,15 +209,20 @@ void DecodeLoop(
     double initialStartSec) {
     const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool comInit = (hrCom == S_OK || hrCom == S_FALSE);
-    const bool mfInit = SUCCEEDED(MFStartup(MF_VERSION));
 
     auto cleanup = [&]() {
-        if (mfInit) MFShutdown();
         if (comInit) CoUninitialize();
     };
 
+    if (!EnsureMfStarted()) {
+        SetLastErr("mf_startup_failed");
+        cleanup();
+        return;
+    }
+
     ComPtr<IMFAttributes> attrs;
     if (FAILED(MFCreateAttributes(&attrs, 2))) {
+        SetLastErr("mf_attrs_failed");
         cleanup();
         return;
     }
@@ -205,11 +230,11 @@ void DecodeLoop(
 
     ComPtr<IMFSourceReader> reader;
     if (FAILED(MFCreateSourceReaderFromURL(filePath.wstring().c_str(), attrs.Get(), &reader))) {
+        SetLastErr("source_reader_failed");
         cleanup();
         return;
     }
 
-    // Deselect all streams except first video stream; request RGB32 output.
     reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
     reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
 
@@ -218,11 +243,11 @@ void DecodeLoop(
         FAILED(outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
         FAILED(outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) ||
         FAILED(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, outType.Get()))) {
+        SetLastErr("set_rgb32_failed");
         cleanup();
         return;
     }
 
-    // Re-read actual stride / frame dimensions from configured output media type.
     ComPtr<IMFMediaType> actualType;
     LONG defaultStride = static_cast<LONG>(width * 4);
     if (SUCCEEDED(reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &actualType))) {
@@ -234,6 +259,13 @@ void DecodeLoop(
         UINT32 strideAttr = 0;
         if (SUCCEEDED(actualType->GetUINT32(MF_MT_DEFAULT_STRIDE, &strideAttr))) {
             defaultStride = static_cast<LONG>(strideAttr);
+        } else {
+            LONG calcStride = 0;
+            if (SUCCEEDED(MFGetStrideForBitmapInfoHeader(MFVideoFormat_RGB32.Data1, width, &calcStride)) && calcStride != 0) {
+                defaultStride = calcStride;
+            } else {
+                defaultStride = static_cast<LONG>(width * 4);
+            }
         }
     }
 
@@ -257,7 +289,7 @@ void DecodeLoop(
         std::lock_guard<std::mutex> lock(g_state.mutex);
         if (g_state.audioEngine) {
             const double t = g_state.audioEngine->GetCurrentTime();
-            if (std::isfinite(t) && t >= 0.0) {
+            if (std::isfinite(t) && t > 0.0) {
                 return t;
             }
         }
@@ -266,7 +298,6 @@ void DecodeLoop(
     };
 
     while (!g_state.stopFlag.load(std::memory_order_acquire)) {
-        // Handle pending seek requests immediately (0-latency sync).
         const double reqSeek = g_state.pendingSeekSec.exchange(-1.0, std::memory_order_acq_rel);
         if (reqSeek >= 0.0) {
             seekReader(reqSeek);
@@ -312,17 +343,18 @@ void DecodeLoop(
             continue;
         }
 
+        const uint64_t frameNum = g_state.framesDecoded.load(std::memory_order_acquire);
         const double ptsSec = static_cast<double>(ts100ns) / 10000000.0;
         const double masterSec = getMasterClockSec();
         g_state.positionSec.store(masterSec, std::memory_order_release);
 
-        // Drop late frames if we fell behind by > 120 ms so A/V stays tight.
-        if (ptsSec < masterSec - 0.12) {
+        // Never drop frame #0 so the screen immediately shows the opening frame.
+        if (frameNum > 0 && ptsSec < masterSec - 0.15) {
             continue;
         }
 
-        // Wait until presentation timestamp matches master audio clock.
-        while (!g_state.stopFlag.load(std::memory_order_acquire) &&
+        while (frameNum > 0 &&
+               !g_state.stopFlag.load(std::memory_order_acquire) &&
                !g_state.paused.load(std::memory_order_acquire) &&
                g_state.pendingSeekSec.load(std::memory_order_acquire) < 0.0) {
             const double nowSec = getMasterClockSec();
@@ -343,34 +375,54 @@ void DecodeLoop(
             continue;
         }
 
+        // Prefer IMF2DBuffer::Lock2D for exact scanline0 + signed pitch.
+        ComPtr<IMF2DBuffer> buf2d;
         BYTE* rawPtr = nullptr;
-        DWORD maxLen = 0, curLen = 0;
-        if (FAILED(buf->Lock(&rawPtr, &maxLen, &curLen)) || !rawPtr) {
-            continue;
-        }
+        LONG  rowPitch = 0;
+        bool  locked2d = false;
+        DWORD curLen = 0;
 
-        const LONG absStride = (defaultStride < 0) ? -defaultStride : defaultStride;
-        const bool bottomUp = (defaultStride < 0);
-        const std::size_t needed = static_cast<std::size_t>(absStride) * height;
-
-        if (curLen >= needed) {
-            std::vector<uint8_t> rgba(static_cast<std::size_t>(width) * height * 4);
-            for (uint32_t y = 0; y < height; ++y) {
-                const uint32_t srcY = bottomUp ? (height - 1 - y) : y;
-                const uint8_t* sRow = rawPtr + static_cast<std::size_t>(srcY) * absStride;
-                uint8_t* dRow = rgba.data() + static_cast<std::size_t>(y) * width * 4;
-                for (uint32_t x = 0; x < width; ++x) {
-                    // MFVideoFormat_RGB32 is BGRX -> convert to RGBA8888 for Arma 3 2.22.
-                    dRow[x * 4 + 0] = sRow[x * 4 + 2];
-                    dRow[x * 4 + 1] = sRow[x * 4 + 1];
-                    dRow[x * 4 + 2] = sRow[x * 4 + 0];
-                    dRow[x * 4 + 3] = 255;
-                }
+        if (SUCCEEDED(buf.As(&buf2d)) && buf2d && SUCCEEDED(buf2d->Lock2D(&rawPtr, &rowPitch)) && rawPtr) {
+            locked2d = true;
+        } else {
+            DWORD maxLen = 0;
+            if (SUCCEEDED(buf->Lock(&rawPtr, &maxLen, &curLen)) && rawPtr) {
+                rowPitch = defaultStride;
             }
-            tex::SetSlotRawRgba(slotId, width, height, std::move(rgba));
         }
 
-        buf->Unlock();
+        if (rawPtr) {
+            const LONG absPitch = (rowPitch < 0) ? -rowPitch : rowPitch;
+            const bool canRead = locked2d || (curLen >= static_cast<DWORD>(absPitch) * height);
+            if (canRead && absPitch >= static_cast<LONG>(width * 4)) {
+                std::vector<uint8_t> rgba(static_cast<std::size_t>(width) * height * 4);
+                for (uint32_t y = 0; y < height; ++y) {
+                    const uint8_t* sRow = nullptr;
+                    if (locked2d) {
+                        sRow = rawPtr + static_cast<std::ptrdiff_t>(y) * rowPitch;
+                    } else {
+                        const uint32_t srcY = (rowPitch < 0) ? (height - 1 - y) : y;
+                        sRow = rawPtr + static_cast<std::size_t>(srcY) * absPitch;
+                    }
+                    uint8_t* dRow = rgba.data() + static_cast<std::size_t>(y) * width * 4;
+                    for (uint32_t x = 0; x < width; ++x) {
+                        // MFVideoFormat_RGB32 is BGRX -> convert to RGBA8888 for Arma 3 2.22.
+                        dRow[x * 4 + 0] = sRow[x * 4 + 2];
+                        dRow[x * 4 + 1] = sRow[x * 4 + 1];
+                        dRow[x * 4 + 2] = sRow[x * 4 + 0];
+                        dRow[x * 4 + 3] = 255;
+                    }
+                }
+                tex::SetSlotRawRgba(slotId, width, height, std::move(rgba));
+                g_state.framesDecoded.fetch_add(1, std::memory_order_release);
+            }
+
+            if (locked2d) {
+                buf2d->Unlock2D();
+            } else {
+                buf->Unlock();
+            }
+        }
     }
 
     g_state.playing.store(false, std::memory_order_release);
@@ -400,6 +452,7 @@ PlayResult VideoPlayer::PlayUrl(
     StopInternal();
     g_state.stopFlag.store(false, std::memory_order_release);
     g_state.cancelDownload.store(false, std::memory_order_release);
+    SetLastErr("");
 
     if (slotId.empty() || slotId.size() > 64) {
         res.errorCode = "invalid_slot_id";
@@ -440,7 +493,6 @@ PlayResult VideoPlayer::PlayUrl(
     }
 
     if (!haveFile) {
-        const auto tmpPath = *destPath / L"";
         const std::filesystem::path dlTmp = destPath->wstring() + L".part";
         int lastPct = -1;
         auto lastEmit = std::chrono::steady_clock::now();
@@ -484,15 +536,13 @@ PlayResult VideoPlayer::PlayUrl(
         if (onProgress) onProgress(100, dl.bytesDownloaded, dl.totalBytes > 0 ? dl.totalBytes : dl.bytesDownloaded);
     }
 
-    // Probe video dimensions & duration via Media Foundation before starting playback.
     const HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool comInit = (hrCom == S_OK || hrCom == S_FALSE);
-    const bool mfInit = SUCCEEDED(MFStartup(MF_VERSION));
 
     uint32_t vidW = 1280, vidH = 720;
     double durSec = 0.0;
 
-    if (mfInit) {
+    if (EnsureMfStarted()) {
         ComPtr<IMFSourceReader> probe;
         if (SUCCEEDED(MFCreateSourceReaderFromURL(destPath->wstring().c_str(), nullptr, &probe))) {
             ComPtr<IMFMediaType> natType;
@@ -551,7 +601,6 @@ PlayResult VideoPlayer::PlayUrl(
         }
     }
 
-    if (mfInit) MFShutdown();
     if (comInit) CoUninitialize();
 
     {
@@ -565,6 +614,7 @@ PlayResult VideoPlayer::PlayUrl(
     g_state.paused.store(false, std::memory_order_release);
     g_state.playing.store(true, std::memory_order_release);
     g_state.pendingSeekSec.store(-1.0, std::memory_order_release);
+    g_state.framesDecoded.store(0, std::memory_order_release);
 
     g_state.decodeThread = std::thread(DecodeLoop, *destPath, std::string(slotId), vidW, vidH, startSec);
 
@@ -622,17 +672,22 @@ void VideoPlayer::Stop() {
 
 void VideoPlayer::Shutdown() {
     StopInternal();
+    if (g_state.mfStarted.exchange(false, std::memory_order_acq_rel)) {
+        MFShutdown();
+    }
 }
 
 VideoStatus VideoPlayer::GetStatus() const {
     VideoStatus st;
-    st.playing     = g_state.playing.load(std::memory_order_acquire);
-    st.paused      = g_state.paused.load(std::memory_order_acquire);
-    st.positionSec = g_state.positionSec.load(std::memory_order_acquire);
-    st.durationSec = g_state.durationSec.load(std::memory_order_acquire);
-    st.volumePct   = static_cast<int>(std::round(g_state.volume.load(std::memory_order_acquire) * 100.0));
+    st.playing       = g_state.playing.load(std::memory_order_acquire);
+    st.paused        = g_state.paused.load(std::memory_order_acquire);
+    st.positionSec   = g_state.positionSec.load(std::memory_order_acquire);
+    st.durationSec   = g_state.durationSec.load(std::memory_order_acquire);
+    st.volumePct     = static_cast<int>(std::round(g_state.volume.load(std::memory_order_acquire) * 100.0));
+    st.framesDecoded = g_state.framesDecoded.load(std::memory_order_acquire);
     std::lock_guard<std::mutex> lock(g_state.mutex);
-    st.slotId = g_state.slotId;
+    st.slotId  = g_state.slotId;
+    st.lastErr = g_state.lastErr;
     return st;
 }
 

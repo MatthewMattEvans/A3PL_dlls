@@ -390,7 +390,9 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
                    "|pos=" + std::to_string(static_cast<int>(st.positionSec)) +
                    "|dur=" + std::to_string(static_cast<int>(st.durationSec)) +
                    "|vol=" + std::to_string(st.volumePct) +
-                   "|slot=" + st.slotId};
+                   "|frames=" + std::to_string(st.framesDecoded) +
+                   "|slot=" + st.slotId +
+                   (st.lastErr.empty() ? "" : ("|err=" + st.lastErr))};
     }
 
     if (cmd == "shutdown") {

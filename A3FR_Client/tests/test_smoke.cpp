@@ -50,6 +50,9 @@ int TestCallback(const char* /*name*/, const char* function, const char* data) {
 
     const std::string& reqId = fields[0];
     const std::string& kind  = fields[1];
+    if (kind == "progress") {
+        return 0;
+    }
     const int idx            = std::stoi(fields[2]);
     const int total          = std::stoi(fields[3]);
 
@@ -269,6 +272,22 @@ int main() {
     std::cout << "[OK] V2.2 video_play(bad_ext): got=" << gotBadVid
               << " kind=" << badVidRes.kind << " body=" << badVidRes.full
               << " status=" << buf << "\n";
+
+    // Live MP4 decode check (if test.mp4 is hosted on fishersreborn.fr)
+    const char* liveVidArgs[] = {"\"req_vid_live\"", "\"pub_1\"", "\"https://fishersreborn.fr/api/client-dll/cinema/file/test.mp4\"", "\"0\"", "\"0.0\"", "\"1\""};
+    fnArgs(buf, sizeof(buf), "video_play", liveVidArgs, 6);
+    Reassembled liveVidRes;
+    if (WaitReq("req_vid_live", 15000, liveVidRes) && liveVidRes.kind == "video_ready") {
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        fnExt(buf, sizeof(buf), "video_status");
+        std::vector<uint8_t> vpx(64 * 32 * 4, 0);
+        bool dirty = fnHasTex ? fnHasTex("pub_1") : false;
+        if (fnFillTex) fnFillTex("pub_1", 64, 32, 64 * 4, 0, 0, vpx.data());
+        uint64_t rgbSum = 0;
+        for (size_t i = 0; i < vpx.size(); i += 4) rgbSum += vpx[i] + vpx[i+1] + vpx[i+2];
+        std::cout << "[OK] V2.2 live MP4 decode: ready=" << liveVidRes.full
+                  << " dirty=" << dirty << " rgbSum=" << rgbSum << " status=" << buf << "\n";
+    }
     fnExt(buf, sizeof(buf), "video_stop");
 
     fnExt(buf, sizeof(buf), "shutdown");
