@@ -290,6 +290,18 @@ int main() {
     }
     fnExt(buf, sizeof(buf), "video_stop");
 
+    // V2.3: PMMS Multi-channel AudioMixer security & status checks
+    const char* badAudArgs[] = {"\"req_aud_bad\"", "\"bb_1\"", "\"https://evil.example.com/track.m4a\""};
+    fnArgs(buf, sizeof(buf), "audio_play", badAudArgs, 3);
+    Reassembled badAudRes;
+    const bool gotBadAud = WaitReq("req_aud_bad", 5000, badAudRes);
+    fnExt(buf, sizeof(buf), "audio_status");
+    const bool audStatusOk = (std::string(buf).find("count=0") != std::string::npos);
+    fnExt(buf, sizeof(buf), "audio_stop");
+    std::cout << "[OK] V2.3 audio_play(blocked) + audio_status: got=" << gotBadAud
+              << " kind=" << badAudRes.kind << " body=" << badAudRes.full
+              << " statusOk=" << audStatusOk << "\n";
+
     fnExt(buf, sizeof(buf), "shutdown");
     std::cout << "[OK] shutdown: " << buf << "\n";
 
@@ -302,6 +314,7 @@ int main() {
          gotCinList && cinListRes.kind == "cinema_list" && !cinListRes.full.empty() &&
          stressRadioOk && burstOk && texOk &&
          gotBadVid && badVidRes.kind == "error" && badVidRes.full == "unsupported_format" &&
+         gotBadAud && badAudRes.kind == "error" && badAudRes.full == "blocked_url" && audStatusOk &&
          got1 && img1.kind == "image" && img1.full.rfind("data:image/png;base64,", 0) == 0 &&
          got2 && img2.kind == "image" && img1.full == img2.full);
 

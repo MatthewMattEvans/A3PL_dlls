@@ -26,6 +26,7 @@ add_library(A3FR_Client SHARED
     src/cinema_cache.cpp
     src/texture_store.cpp
     src/video_player.cpp
+    src/audio_mixer.cpp
     src/router.cpp
     resources/version.rc
 )

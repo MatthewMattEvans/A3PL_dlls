@@ -7,6 +7,7 @@
 #include "a3fr/sandbox.hpp"
 #include "a3fr/texture_store.hpp"
 #include "a3fr/version.hpp"
+#include "a3fr/audio_mixer.hpp"
 #include "a3fr/video_player.hpp"
 #include "a3fr/worker.hpp"
 
@@ -395,8 +396,137 @@ CommandResult DispatchCommand(const std::string& cmd, const std::vector<std::str
                    (st.lastErr.empty() ? "" : ("|err=" + st.lastErr))};
     }
 
+    // V2.3: PMMS Multi-channel 3D Audio Mixer (Boombox / DJ / Autoradio).
+    if (cmd == "audio_prepare") {
+        if (args.size() < 2 || args[0].empty() || args[1].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId = args[0];
+        const std::string rawUrl = args[1];
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId, rawUrl]() {
+            const auto res = audio::PrepareAudio(rawUrl, [&reqId](std::string_view st) {
+                CallbackDispatcher::Instance().Emit(reqId, "progress", st);
+            });
+            if (res.ok) {
+                CallbackDispatcher::Instance().Emit(reqId, "audio_prepared", res.payload);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, "");
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
+    if (cmd == "audio_list") {
+        if (args.size() < 1 || args[0].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId = args[0];
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId]() {
+            const auto res = audio::FetchAudioLibraryJson();
+            if (res.ok) {
+                CallbackDispatcher::Instance().Emit(reqId, "audio_list", res.payload);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, "");
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
+    if (cmd == "audio_play") {
+        if (args.size() < 3 || args[0].empty() || args[1].empty() || args[2].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        const std::string reqId  = args[0];
+        const std::string slotId = args[1];
+        const std::string url    = args[2];
+        double startSec = 0.0;
+        double vol      = 0.85;
+        bool   loop     = false;
+        if (args.size() >= 4 && !args[3].empty()) {
+            try { startSec = std::stod(args[3]); } catch (...) { startSec = 0.0; }
+        }
+        if (args.size() >= 5 && !args[4].empty()) {
+            try { vol = std::stod(args[4]); } catch (...) { vol = 0.85; }
+        }
+        if (args.size() >= 6 && !args[5].empty()) {
+            loop = (args[5] == "1" || args[5] == "true");
+        }
+        const bool queued = WorkerQueue::Instance().Enqueue([reqId, slotId, url, startSec, vol, loop]() {
+            const auto res = audio::AudioMixer::Instance().Play(slotId, url, startSec, vol, loop);
+            if (res.ok) {
+                const std::string p = slotId + "|" + std::to_string(static_cast<int>(res.durationSec));
+                CallbackDispatcher::Instance().Emit(reqId, "audio_ready", p);
+            } else {
+                CallbackDispatcher::Instance().EmitError(reqId, res.errorCode, "");
+            }
+        });
+        if (!queued) {
+            return {2, "ERR|queue_full"};
+        }
+        return {0, "QUEUED|" + reqId};
+    }
+
+    if (cmd == "audio_volume") {
+        if (args.size() < 2 || args[0].empty() || args[1].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        double vol = 0.85;
+        try { vol = std::stod(args[1]); } catch (...) { return {1, "ERR|invalid_volume"}; }
+        return {0, audio::AudioMixer::Instance().SetVolume(args[0], vol) ? "OK|volume" : "OK|idle"};
+    }
+
+    if (cmd == "audio_seek") {
+        if (args.size() < 2 || args[0].empty() || args[1].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        double sec = 0.0;
+        try { sec = std::stod(args[1]); } catch (...) { return {1, "ERR|invalid_seconds"}; }
+        return {0, audio::AudioMixer::Instance().Seek(args[0], sec) ? "OK|seeked" : "OK|idle"};
+    }
+
+    if (cmd == "audio_pause") {
+        if (args.size() < 1 || args[0].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        return {0, audio::AudioMixer::Instance().Pause(args[0]) ? "OK|paused" : "OK|idle"};
+    }
+
+    if (cmd == "audio_resume") {
+        if (args.size() < 1 || args[0].empty()) {
+            return {1, "ERR|missing_args"};
+        }
+        return {0, audio::AudioMixer::Instance().Resume(args[0]) ? "OK|resumed" : "OK|idle"};
+    }
+
+    if (cmd == "audio_stop") {
+        const std::string slot = (args.size() >= 1) ? args[0] : "";
+        const bool stopped = audio::AudioMixer::Instance().Stop(slot);
+        return {0, stopped ? "OK|stopped" : "OK|idle"};
+    }
+
+    if (cmd == "audio_status") {
+        const std::string slot = (args.size() >= 1) ? args[0] : "";
+        const auto st = audio::AudioMixer::Instance().GetStatus(slot);
+        if (slot.empty()) {
+            return {0, "OK|count=" + std::to_string(st.activeCount)};
+        }
+        return {0, "OK|playing=" + std::string(st.playing ? "1" : "0") +
+                   "|paused=" + std::string(st.paused ? "1" : "0") +
+                   "|pos=" + std::to_string(static_cast<int>(st.positionSec)) +
+                   "|dur=" + std::to_string(static_cast<int>(st.durationSec)) +
+                   "|vol=" + std::to_string(st.volumePct) +
+                   "|count=" + std::to_string(st.activeCount)};
+    }
+
     if (cmd == "shutdown") {
         cinema::CancelActiveDownload();
+        audio::AudioMixer::Instance().Shutdown();
         video::VideoPlayer::Instance().Shutdown();
         radio::RadioPlayer::Instance().Shutdown();
         tex::ClearAll();
